@@ -28,24 +28,28 @@ class OnShiftStaffItem {
 }
 
 /// Saat bazlı aktif vardiya dilimini belirler:
-/// - 08:00 - 15:59 -> Sabah (S)
-/// - 16:00 - 23:59 -> Akşam (A)
-/// - 00:00 - 07:59 -> Gece Nöbetçi
+/// - 07:30 - 15:29 -> Sabah (S)
+/// - 15:30 - 23:29 -> Akşam (A)
+/// - 23:30 - 07:29 -> Gece Nöbetçi
 ActiveShiftSlot resolveActiveShiftSlot(DateTime now) {
-  final hour = now.hour;
-  if (hour >= 8 && hour < 16) return ActiveShiftSlot.morning;
-  if (hour >= 16) return ActiveShiftSlot.evening;
+  final totalMinutes = now.hour * 60 + now.minute;
+  if (totalMinutes >= 7 * 60 + 30 && totalMinutes < 15 * 60 + 30) {
+    return ActiveShiftSlot.morning;
+  }
+  if (totalMinutes >= 15 * 60 + 30 && totalMinutes < 23 * 60 + 30) {
+    return ActiveShiftSlot.evening;
+  }
   return ActiveShiftSlot.night;
 }
 
 String activeShiftSlotLabel(ActiveShiftSlot slot) {
   switch (slot) {
     case ActiveShiftSlot.morning:
-      return 'Sabah Vardiyası (08:00 - 16:00)';
+      return 'Sabah Vardiyası (07:30 - 15:30)';
     case ActiveShiftSlot.evening:
-      return 'Akşam Vardiyası (16:00 - 00:00)';
+      return 'Akşam Vardiyası (15:30 - 23:30)';
     case ActiveShiftSlot.night:
-      return 'Gece Nöbetçisi (00:00 - 08:00)';
+      return 'Gece Nöbetçisi (23:30 - 07:30)';
   }
 }
 

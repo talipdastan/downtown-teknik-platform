@@ -3,35 +3,35 @@ import 'package:avm_tech_platform/core/shifts/on_shift_staff_provider.dart';
 
 void main() {
   group('resolveActiveShiftSlot', () {
-    test('08:00-15:59 arasi Sabah vardiyasi doner', () {
+    test('07:30-15:29 arasi Sabah vardiyasi doner', () {
       expect(
-        resolveActiveShiftSlot(DateTime(2027, 1, 10, 8, 0)),
+        resolveActiveShiftSlot(DateTime(2027, 1, 10, 7, 30)),
         ActiveShiftSlot.morning,
       );
       expect(
-        resolveActiveShiftSlot(DateTime(2027, 1, 10, 15, 59)),
+        resolveActiveShiftSlot(DateTime(2027, 1, 10, 15, 29)),
         ActiveShiftSlot.morning,
       );
     });
 
-    test('16:00-23:59 arasi Aksam vardiyasi doner', () {
+    test('15:30-23:29 arasi Aksam vardiyasi doner', () {
       expect(
-        resolveActiveShiftSlot(DateTime(2027, 1, 10, 16, 0)),
+        resolveActiveShiftSlot(DateTime(2027, 1, 10, 15, 30)),
         ActiveShiftSlot.evening,
       );
       expect(
-        resolveActiveShiftSlot(DateTime(2027, 1, 10, 23, 59)),
+        resolveActiveShiftSlot(DateTime(2027, 1, 10, 23, 29)),
         ActiveShiftSlot.evening,
       );
     });
 
-    test('00:00-07:59 arasi Gece nobetcisi doner', () {
+    test('23:30-07:29 arasi Gece nobetcisi doner', () {
       expect(
-        resolveActiveShiftSlot(DateTime(2027, 1, 10, 0, 0)),
+        resolveActiveShiftSlot(DateTime(2027, 1, 10, 23, 30)),
         ActiveShiftSlot.night,
       );
       expect(
-        resolveActiveShiftSlot(DateTime(2027, 1, 10, 7, 59)),
+        resolveActiveShiftSlot(DateTime(2027, 1, 10, 7, 29)),
         ActiveShiftSlot.night,
       );
     });

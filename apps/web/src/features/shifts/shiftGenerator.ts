@@ -56,8 +56,8 @@ export const WEEKDAY_SHORT_BY_INDEX: Record<number, string> = {
 export const SHIFT_CODE_CYCLE: ShiftCode[] = ['S', 'A', 'HT', 'YI', 'R'];
 
 export const SHIFT_CODE_LABELS: Record<ShiftCode, { short: string; label: string }> = {
-  S: { short: 'S', label: 'Sabah (08:00-16:00)' },
-  A: { short: 'A', label: 'Akşam (16:00-00:00)' },
+  S: { short: 'S', label: 'Sabah (07:30-15:30)' },
+  A: { short: 'A', label: 'Akşam (15:30-23:30)' },
   HT: { short: 'HT', label: 'Hafta Tatili' },
   YI: { short: 'YI', label: 'Yıllık İzin' },
   R: { short: 'R', label: 'Raporlu' },

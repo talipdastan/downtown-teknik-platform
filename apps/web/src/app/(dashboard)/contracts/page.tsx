@@ -5,8 +5,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Building2,
   FileSignature,
+  Pencil,
   Plus,
   ShieldCheck,
+  Trash2,
   X,
 } from 'lucide-react';
 import { createClient } from '@/core/supabase/client';
@@ -40,6 +42,7 @@ type ContractRow = {
 
 type ServiceReportRow = {
   id: string;
+  recorded_by: string;
   service_date: string;
   service_type: 'periodic' | 'breakdown' | 'inspection';
   label_status: 'green' | 'blue' | 'yellow' | 'red' | 'none';
@@ -69,8 +72,14 @@ const LABEL_BADGE: Record<ServiceReportRow['label_status'], { text: string; cls:
 
 export default function ContractsPage() {
   const { profile } = useDashboardAuth();
+  const isAdmin = profile?.role === 'system_admin';
+  const canEditRecords =
+    isAdmin ||
+    profile?.role === 'technical_manager' ||
+    profile?.role === 'team_lead' ||
+    profile?.role === 'technician';
   const canManage =
-    profile?.role === 'system_admin' ||
+    isAdmin ||
     profile?.role === 'technical_manager' ||
     hasModulePermission(profile, 'contracts', 'manage');
 
@@ -115,7 +124,7 @@ export default function ContractsPage() {
           .order('end_date', { ascending: true }),
         supabase
           .from('service_reports')
-          .select('id, service_date, service_type, label_status, summary, technician_name, vendors(name), maintenance_contracts(title)')
+          .select('id, recorded_by, service_date, service_type, label_status, summary, technician_name, vendors(name), maintenance_contracts(title)')
           .order('service_date', { ascending: false })
           .limit(40),
       ]);
@@ -199,6 +208,85 @@ export default function ContractsPage() {
       setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Sözleşme kaydedilemedi.' });
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleEditContract(c: ContractRow) {
+    const nextTitle = window.prompt('Sözleşme başlığı:', c.title);
+    if (nextTitle === null || !nextTitle.trim()) return;
+    const nextEnd = window.prompt('Bitiş tarihi (YYYY-AA-GG):', c.end_date);
+    if (nextEnd === null || !nextEnd.trim()) return;
+    const nextCost = window.prompt('Aylık bedel (₺):', String(c.monthly_cost ?? 0));
+    if (nextCost === null) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase
+        .from('maintenance_contracts')
+        .update({
+          title: nextTitle.trim(),
+          end_date: nextEnd.trim(),
+          monthly_cost: Number(nextCost) || 0,
+        })
+        .eq('id', c.id);
+      if (error) throw error;
+      setMsg({ type: 'ok', text: 'Bakım sözleşmesi güncellendi.' });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Sözleşme güncellenemedi.' });
+    }
+  }
+
+  async function handleDeleteContract(id: string) {
+    if (!isAdmin) return;
+    if (!window.confirm('Bu bakım sözleşmesi kalıcı olarak silinsin mi?')) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.from('maintenance_contracts').delete().eq('id', id);
+      if (error) throw error;
+      setMsg({ type: 'ok', text: 'Bakım sözleşmesi silindi.' });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Sözleşme silinemedi.' });
+    }
+  }
+
+  async function handleEditReport(r: ServiceReportRow) {
+    const nextSummary = window.prompt('Servis raporu özeti:', r.summary);
+    if (nextSummary === null || !nextSummary.trim()) return;
+    const nextTech = window.prompt('Servis teknisyeni (opsiyonel):', r.technician_name ?? '');
+    if (nextTech === null) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase
+        .from('service_reports')
+        .update({
+          summary: nextSummary.trim(),
+          technician_name: nextTech.trim() || null,
+        })
+        .eq('id', r.id);
+      if (error) throw error;
+      setMsg({ type: 'ok', text: 'Servis raporu güncellendi.' });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Rapor güncellenemedi.' });
+    }
+  }
+
+  async function handleDeleteReport(id: string) {
+    if (!isAdmin) return;
+    if (!window.confirm('Bu servis raporu kalıcı olarak silinsin mi?')) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.from('service_reports').delete().eq('id', id);
+      if (error) throw error;
+      setMsg({ type: 'ok', text: 'Servis raporu silindi.' });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Rapor silinemedi.' });
     }
   }
 
@@ -313,6 +401,7 @@ export default function ContractsPage() {
                   <th className="px-4 py-3">Kategori</th>
                   <th className="px-4 py-3">Bitiş Tarihi</th>
                   <th className="px-4 py-3">Aylık Bedel</th>
+                  <th className="px-4 py-3 text-right">İşlem</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -336,6 +425,30 @@ export default function ContractsPage() {
                       </td>
                       <td className="px-4 py-3 text-xs font-extrabold text-navy">
                         ₺{Number(c.monthly_cost || 0).toLocaleString('tr-TR')} / ay
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {canEditRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleEditContract(c)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-navy hover:bg-slate-50"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Düzenle
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteContract(c.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Sil
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -368,7 +481,27 @@ export default function ContractsPage() {
                       {formatDate(r.service_date)} {r.technician_name ? `· Servis Teknisyeni: ${r.technician_name}` : ''}
                     </div>
                   </div>
-                  <span className={`rounded-full px-2.5 py-0.5 font-bold ${badge.cls}`}>{badge.text}</span>
+                  <div className="flex items-center gap-2">
+                    <span className={`rounded-full px-2.5 py-0.5 font-bold ${badge.cls}`}>{badge.text}</span>
+                    {(isAdmin || profile?.id === r.recorded_by) && (
+                      <button
+                        type="button"
+                        onClick={() => handleEditReport(r)}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-navy hover:bg-slate-50"
+                      >
+                        Düzenle
+                      </button>
+                    )}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteReport(r.id)}
+                        className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                      >
+                        Sil
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })

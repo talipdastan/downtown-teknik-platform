@@ -61,8 +61,9 @@ export default function ShiftRosterPlanner() {
   const { profile } = useDashboardAuth();
   const queryClient = useQueryClient();
 
+  const isAdmin = profile?.role === 'system_admin';
   const canManage =
-    profile?.role === 'system_admin' ||
+    isAdmin ||
     profile?.role === 'technical_manager' ||
     profile?.role === 'team_lead';
 
@@ -488,14 +489,16 @@ export default function ShiftRosterPlanner() {
                           >
                             {savingStaffId === m.id ? '...' : 'Kaydet'}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeactivateStaff(m)}
-                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                            title="Listeden çıkar"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeactivateStaff(m)}
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              title="Listeden çıkar (Yalnızca Admin)"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     )}

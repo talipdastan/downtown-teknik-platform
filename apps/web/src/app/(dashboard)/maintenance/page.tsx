@@ -7,7 +7,9 @@ import {
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
+  Pencil,
   Plus,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -33,6 +35,7 @@ type PlanRow = {
 type ExecutionRow = {
   id: string;
   plan_id: string;
+  performed_by: string;
   performed_at: string;
   overall_status: 'passed' | 'issues_found';
   notes: string | null;
@@ -97,8 +100,14 @@ const MAINTENANCE_TEMPLATES: Array<{
 
 export default function MaintenancePage() {
   const { profile } = useDashboardAuth();
+  const isAdmin = profile?.role === 'system_admin';
+  const canEditRecords =
+    isAdmin ||
+    profile?.role === 'technical_manager' ||
+    profile?.role === 'team_lead' ||
+    profile?.role === 'technician';
   const canManage =
-    profile?.role === 'system_admin' ||
+    isAdmin ||
     profile?.role === 'technical_manager' ||
     hasModulePermission(profile, 'maintenance', 'manage');
 
@@ -135,7 +144,7 @@ export default function MaintenancePage() {
           .order('next_due_date', { ascending: true }),
         supabase
           .from('maintenance_executions')
-          .select('id, plan_id, performed_at, overall_status, notes, created_ticket_id, maintenance_plans(title), equipments(code, name), profiles(full_name)')
+          .select('id, plan_id, performed_by, performed_at, overall_status, notes, created_ticket_id, maintenance_plans(title), equipments(code, name), profiles(full_name)')
           .order('performed_at', { ascending: false })
           .limit(50),
         supabase.from('equipments').select('id, code, name').eq('is_active', true).order('name').limit(300),
@@ -167,6 +176,74 @@ export default function MaintenancePage() {
     const issues = executions.filter((e) => e.overall_status === 'issues_found').length;
     return { total: plans.length, overdue, daily, issues };
   }, [plans, executions, todayIso]);
+
+  async function handleEditPlan(p: PlanRow) {
+    const newTitle = window.prompt('Plan başlığı:', p.title);
+    if (newTitle === null || !newTitle.trim()) return;
+    const newDate = window.prompt('Sıradaki tarih (YYYY-AA-GG):', p.next_due_date);
+    if (newDate === null || !newDate.trim()) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase
+        .from('maintenance_plans')
+        .update({ title: newTitle.trim(), next_due_date: newDate.trim() })
+        .eq('id', p.id);
+      if (error) throw error;
+      setMsg({ type: 'ok', text: 'Bakım planı güncellendi.' });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Plan güncellenemedi.' });
+    }
+  }
+
+  async function handleDeletePlan(id: string) {
+    if (!isAdmin) return;
+    if (!window.confirm('Bu bakım planı kalıcı olarak silinsin mi?')) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.from('maintenance_plans').delete().eq('id', id);
+      if (error) throw error;
+      setMsg({ type: 'ok', text: 'Bakım planı silindi.' });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Plan silinemedi.' });
+    }
+  }
+
+  async function handleEditExecution(ex: ExecutionRow) {
+    const nextNotes = window.prompt('Bakım / checklist notu:', ex.notes ?? '');
+    if (nextNotes === null) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase
+        .from('maintenance_executions')
+        .update({ notes: nextNotes.trim() || null })
+        .eq('id', ex.id);
+      if (error) throw error;
+      setMsg({ type: 'ok', text: 'Bakım icra kaydı güncellendi.' });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Kayıt güncellenemedi.' });
+    }
+  }
+
+  async function handleDeleteExecution(id: string) {
+    if (!isAdmin) return;
+    if (!window.confirm('Bu bakım icra kaydı kalıcı olarak silinsin mi?')) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.from('maintenance_executions').delete().eq('id', id);
+      if (error) throw error;
+      setMsg({ type: 'ok', text: 'Bakım icra kaydı silindi.' });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Kayıt silinemedi.' });
+    }
+  }
 
   async function handleCreatePlan(e: React.FormEvent) {
     e.preventDefault();
@@ -354,14 +431,38 @@ export default function MaintenancePage() {
                         {p.last_performed_at ? formatDateTime(p.last_performed_at) : 'Henüz yapılmadı'}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openExecuteModal(p)}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
-                        >
-                          <ClipboardCheck className="h-3.5 w-3.5" />
-                          Kontrolü Uygula
-                        </button>
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openExecuteModal(p)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                          >
+                            <ClipboardCheck className="h-3.5 w-3.5" />
+                            Kontrolü Uygula
+                          </button>
+                          {canEditRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleEditPlan(p)}
+                              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-navy hover:bg-slate-50"
+                              title="Planı düzenle"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Düzenle
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePlan(p.id)}
+                              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                              title="Planı sil (Yalnızca Admin)"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Sil
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -406,6 +507,24 @@ export default function MaintenancePage() {
                       <AlertTriangle className="h-3.5 w-3.5" />
                       Uygunsuzluk {ex.created_ticket_id ? '· Arıza Açıldı' : ''}
                     </span>
+                  )}
+                  {(isAdmin || profile?.id === ex.performed_by) && (
+                    <button
+                      type="button"
+                      onClick={() => handleEditExecution(ex)}
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-navy hover:bg-slate-50"
+                    >
+                      Düzenle
+                    </button>
+                  )}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteExecution(ex.id)}
+                      className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                    >
+                      Sil
+                    </button>
                   )}
                 </div>
               </div>

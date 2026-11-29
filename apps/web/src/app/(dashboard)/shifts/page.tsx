@@ -8,7 +8,9 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock,
+  Pencil,
   Plus,
+  Trash2,
   Zap,
 } from 'lucide-react';
 import { createClient } from '@/core/supabase/client';
@@ -18,6 +20,7 @@ import ShiftRosterPlanner from '@/features/shifts/ShiftRosterPlanner';
 
 type ShiftRow = {
   id: string;
+  outgoing_user_id: string;
   shift_date: string;
   shift_type: 'morning' | 'evening' | 'night';
   summary_notes: string;
@@ -33,9 +36,9 @@ type ShiftRow = {
 };
 
 const SHIFT_LABELS: Record<ShiftRow['shift_type'], string> = {
-  morning: 'Sabah Vardiyası (08:00 - 16:00)',
-  evening: 'Akşam Vardiyası (16:00 - 00:00)',
-  night: 'Gece Vardiyası (00:00 - 08:00)',
+  morning: 'Sabah Vardiyası (07:30 - 15:30)',
+  evening: 'Akşam Vardiyası (15:30 - 23:30)',
+  night: 'Gece Vardiyası (23:30 - 07:30)',
 };
 
 export default function ShiftHandoversPage() {
@@ -49,6 +52,16 @@ export default function ShiftHandoversPage() {
   const [summaryNotes, setSummaryNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  // Düzenleme durumu (devreden personel veya system_admin)
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDate, setEditDate] = useState('');
+  const [editType, setEditType] = useState<ShiftRow['shift_type']>('morning');
+  const [editSummary, setEditSummary] = useState('');
+  const [editIncoming, setEditIncoming] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const isAdmin = profile?.role === 'system_admin';
+
   const { data: rows = [], isLoading: loading } = useQuery({
     queryKey: ['cmms', 'shifts'],
     queryFn: async () => {
@@ -56,7 +69,7 @@ export default function ShiftHandoversPage() {
       const { data, error } = await supabase
         .from('shift_handovers')
         .select(
-          'id, shift_date, shift_type, summary_notes, incoming_notes, status, handed_over_at, accepted_at, open_critical_snapshot, energy_alerts_snapshot, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), incoming:profiles!shift_handovers_incoming_user_id_fkey(full_name), departments(name)'
+          'id, outgoing_user_id, shift_date, shift_type, summary_notes, incoming_notes, status, handed_over_at, accepted_at, open_critical_snapshot, energy_alerts_snapshot, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), incoming:profiles!shift_handovers_incoming_user_id_fkey(full_name), departments(name)'
         )
         .order('shift_date', { ascending: false })
         .order('handed_over_at', { ascending: false })
@@ -111,6 +124,57 @@ export default function ShiftHandoversPage() {
       await loadAll();
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Teslim alma başarısız.' });
+    }
+  }
+
+  function startEdit(r: ShiftRow) {
+    setEditingId(r.id);
+    setEditDate(r.shift_date);
+    setEditType(r.shift_type);
+    setEditSummary(r.summary_notes);
+    setEditIncoming(r.incoming_notes ?? '');
+    setMsg(null);
+  }
+
+  async function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingId || !editSummary.trim()) return;
+    setSavingEdit(true);
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase
+        .from('shift_handovers')
+        .update({
+          shift_date: editDate,
+          shift_type: editType,
+          summary_notes: editSummary.trim(),
+          incoming_notes: editIncoming.trim() || null,
+        })
+        .eq('id', editingId);
+      if (error) throw error;
+      setEditingId(null);
+      setMsg({ type: 'ok', text: 'Vardiya devir kaydı güncellendi.' });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Kayıt güncellenemedi.' });
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleDeleteHandover(id: string) {
+    if (!isAdmin) return;
+    if (!window.confirm('Bu vardiya devir kaydı kalıcı olarak silinsin mi?')) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.from('shift_handovers').delete().eq('id', id);
+      if (error) throw error;
+      setMsg({ type: 'ok', text: 'Vardiya devir kaydı silindi.' });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Kayıt silinemedi.' });
     }
   }
 
@@ -195,9 +259,9 @@ export default function ShiftHandoversPage() {
             onChange={(e) => setShiftType(e.target.value as ShiftRow['shift_type'])}
             className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm"
           >
-            <option value="morning">Sabah Vardiyası (08:00 - 16:00)</option>
-            <option value="evening">Akşam Vardiyası (16:00 - 00:00)</option>
-            <option value="night">Gece Vardiyası (00:00 - 08:00)</option>
+            <option value="morning">Sabah Vardiyası (07:30 - 15:30)</option>
+            <option value="evening">Akşam Vardiyası (15:30 - 23:30)</option>
+            <option value="night">Gece Vardiyası (23:30 - 07:30)</option>
           </select>
         </div>
         <textarea
@@ -258,22 +322,101 @@ export default function ShiftHandoversPage() {
                     )}
                   </div>
                 </div>
-                {r.status === 'pending_acceptance' && (
-                  <button
-                    type="button"
-                    onClick={() => handleAccept(r.id)}
-                    className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-                  >
-                    Teslim Al & İmzala
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {r.status === 'pending_acceptance' && (
+                    <button
+                      type="button"
+                      onClick={() => handleAccept(r.id)}
+                      className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                    >
+                      Teslim Al & İmzala
+                    </button>
+                  )}
+                  {(isAdmin || profile?.id === r.outgoing_user_id) && (
+                    <button
+                      type="button"
+                      onClick={() => startEdit(r)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy hover:bg-slate-50"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Düzenle
+                    </button>
+                  )}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteHandover(r.id)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Sil
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <p className="mt-3 rounded-xl bg-canvas p-3 text-sm text-slate-700">{r.summary_notes}</p>
-              {r.incoming_notes && (
-                <p className="mt-2 rounded-xl bg-emerald-50 p-2.5 text-xs text-emerald-900">
-                  <strong>Teslim Alan Notu:</strong> {r.incoming_notes}
-                </p>
+              {editingId === r.id ? (
+                <form onSubmit={handleSaveEdit} className="mt-3 space-y-2.5 rounded-xl border border-navy/20 bg-canvas p-3">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <input
+                      type="date"
+                      required
+                      value={editDate}
+                      onChange={(e) => setEditDate(e.target.value)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <select
+                      value={editType}
+                      onChange={(e) => setEditType(e.target.value as ShiftRow['shift_type'])}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="morning">Sabah Vardiyası (07:30 - 15:30)</option>
+                      <option value="evening">Akşam Vardiyası (15:30 - 23:30)</option>
+                      <option value="night">Gece Vardiyası (23:30 - 07:30)</option>
+                    </select>
+                  </div>
+                  <textarea
+                    required
+                    rows={3}
+                    value={editSummary}
+                    onChange={(e) => setEditSummary(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                  {r.status === 'accepted' && (
+                    <input
+                      type="text"
+                      placeholder="Teslim alan notu (opsiyonel)"
+                      value={editIncoming}
+                      onChange={(e) => setEditIncoming(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingId(null)}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600"
+                    >
+                      İptal
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingEdit}
+                      className="rounded-lg bg-navy px-3 py-1.5 text-xs font-bold text-white hover:bg-navy-hover disabled:opacity-50"
+                    >
+                      {savingEdit ? 'Kaydediliyor...' : 'Değişiklikleri Kaydet'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <>
+                  <p className="mt-3 rounded-xl bg-canvas p-3 text-sm text-slate-700">{r.summary_notes}</p>
+                  {r.incoming_notes && (
+                    <p className="mt-2 rounded-xl bg-emerald-50 p-2.5 text-xs text-emerald-900">
+                      <strong>Teslim Alan Notu:</strong> {r.incoming_notes}
+                    </p>
+                  )}
+                </>
               )}
 
               <div className="mt-3 grid gap-3 md:grid-cols-2">

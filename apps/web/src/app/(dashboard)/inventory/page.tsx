@@ -7,8 +7,10 @@ import {
   ArrowDownCircle,
   ArrowUpCircle,
   Package,
+  Pencil,
   Plus,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
 import { createClient } from '@/core/supabase/client';
@@ -49,8 +51,14 @@ const CAT_LABELS: Record<InventoryItem['category'], string> = {
 
 export default function InventoryPage() {
   const { profile } = useDashboardAuth();
+  const isAdmin = profile?.role === 'system_admin';
+  const canEditItems =
+    isAdmin ||
+    profile?.role === 'technical_manager' ||
+    profile?.role === 'team_lead' ||
+    profile?.role === 'technician';
   const canManage =
-    profile?.role === 'system_admin' ||
+    isAdmin ||
     profile?.role === 'technical_manager' ||
     hasModulePermission(profile, 'inventory', 'manage');
 
@@ -108,6 +116,47 @@ export default function InventoryPage() {
   const loadAll = async () => {
     await queryClient.invalidateQueries({ queryKey: ['cmms', 'inventory'] });
   };
+
+  async function handleEditItem(item: InventoryItem) {
+    const nextName = window.prompt('Malzeme adı:', item.name);
+    if (nextName === null || !nextName.trim()) return;
+    const nextMin = window.prompt('Minimum stok eşiği:', String(item.min_stock));
+    if (nextMin === null) return;
+    const nextShelf = window.prompt('Raf / depo konumu:', item.shelf_location ?? '');
+    if (nextShelf === null) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase
+        .from('inventory_items')
+        .update({
+          name: nextName.trim(),
+          min_stock: Number(nextMin) || 0,
+          shelf_location: nextShelf.trim() || null,
+        })
+        .eq('id', item.id);
+      if (error) throw error;
+      setMsg({ type: 'ok', text: `${nextName.trim()} stok kartı güncellendi.` });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Stok kartı güncellenemedi.' });
+    }
+  }
+
+  async function handleDeleteItem(item: InventoryItem) {
+    if (!isAdmin) return;
+    if (!window.confirm(`${item.name} (${item.code}) stok kartı kalıcı olarak silinsin mi?`)) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.from('inventory_items').delete().eq('id', item.id);
+      if (error) throw error;
+      setMsg({ type: 'ok', text: `${item.name} stok kartı silindi.` });
+      await loadAll();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Stok kartı silinemedi.' });
+    }
+  }
 
   const criticalCount = useMemo(
     () => items.filter((i) => Number(i.current_stock) <= Number(i.min_stock)).length,
@@ -339,6 +388,28 @@ export default function InventoryPage() {
                             <ArrowUpCircle className="h-3.5 w-3.5" />
                             Çıkış
                           </button>
+                          {canEditItems && (
+                            <button
+                              type="button"
+                              onClick={() => handleEditItem(item)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-bold text-navy hover:bg-slate-50"
+                              title="Stok kartını düzenle"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Düzenle
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteItem(item)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                              title="Stok kartını sil (Yalnızca Admin)"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Sil
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

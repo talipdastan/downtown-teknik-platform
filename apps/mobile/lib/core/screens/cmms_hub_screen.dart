@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../auth/auth_provider.dart';
 import '../network/api_client.dart';
 import '../theme/app_theme.dart';
 import '../utils/error_utils.dart';
@@ -276,16 +277,29 @@ class _MaintenanceChecklistTabState extends State<_MaintenanceChecklistTab> {
   }
 }
 
-class _ShiftHandoverTab extends StatefulWidget {
+class _ShiftHandoverTab extends ConsumerStatefulWidget {
   const _ShiftHandoverTab();
 
   @override
-  State<_ShiftHandoverTab> createState() => _ShiftHandoverTabState();
+  ConsumerState<_ShiftHandoverTab> createState() => _ShiftHandoverTabState();
 }
 
-class _ShiftHandoverTabState extends State<_ShiftHandoverTab> {
+class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
   List<Map<String, dynamic>> _rows = [];
   bool _loading = true;
+
+  String _shiftLabel(String? type) {
+    switch (type) {
+      case 'morning':
+        return 'Sabah (07:30-15:30)';
+      case 'evening':
+        return 'Akşam (15:30-23:30)';
+      case 'night':
+        return 'Gece (23:30-07:30)';
+      default:
+        return type ?? '-';
+    }
+  }
 
   @override
   void initState() {
@@ -298,7 +312,7 @@ class _ShiftHandoverTabState extends State<_ShiftHandoverTab> {
     try {
       final data = await Api.client
           .from('shift_handovers')
-          .select('id, shift_date, shift_type, summary_notes, status, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), incoming:profiles!shift_handovers_incoming_user_id_fkey(full_name)')
+          .select('id, outgoing_user_id, shift_date, shift_type, summary_notes, incoming_notes, status, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), incoming:profiles!shift_handovers_incoming_user_id_fkey(full_name)')
           .order('shift_date', ascending: false)
           .order('handed_over_at', ascending: false)
           .limit(30);
@@ -330,9 +344,9 @@ class _ShiftHandoverTabState extends State<_ShiftHandoverTab> {
               DropdownButtonFormField<String>(
                 initialValue: shiftType,
                 items: const [
-                  DropdownMenuItem(value: 'morning', child: Text('Sabah (08:00-16:00)')),
-                  DropdownMenuItem(value: 'evening', child: Text('Akşam (16:00-00:00)')),
-                  DropdownMenuItem(value: 'night', child: Text('Gece (00:00-08:00)')),
+                  DropdownMenuItem(value: 'morning', child: Text('Sabah (07:30-15:30)')),
+                  DropdownMenuItem(value: 'evening', child: Text('Akşam (15:30-23:30)')),
+                  DropdownMenuItem(value: 'night', child: Text('Gece (23:30-07:30)')),
                 ],
                 onChanged: (v) => setS(() => shiftType = v ?? 'morning'),
               ),
@@ -373,6 +387,87 @@ class _ShiftHandoverTabState extends State<_ShiftHandoverTab> {
     }
   }
 
+  Future<void> _editHandover(Map<String, dynamic> row) async {
+    final noteCtrl = TextEditingController(text: row['summary_notes']?.toString() ?? '');
+    var shiftType = row['shift_type']?.toString() ?? 'morning';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          title: const Text('Vardiya Devrini Düzenle'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: shiftType,
+                items: const [
+                  DropdownMenuItem(value: 'morning', child: Text('Sabah (07:30-15:30)')),
+                  DropdownMenuItem(value: 'evening', child: Text('Akşam (15:30-23:30)')),
+                  DropdownMenuItem(value: 'night', child: Text('Gece (23:30-07:30)')),
+                ],
+                onChanged: (v) => setS(() => shiftType = v ?? 'morning'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: noteCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(labelText: 'Vardiya Devir Notu *'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('İptal')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Kaydet')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || noteCtrl.text.trim().isEmpty) return;
+    try {
+      await Api.client
+          .from('shift_handovers')
+          .update({
+            'shift_type': shiftType,
+            'summary_notes': noteCtrl.text.trim(),
+          })
+          .eq('id', row['id'].toString());
+      if (mounted) {
+        showAppSnack(context, 'Vardiya devir kaydı güncellendi.');
+        await _load();
+      }
+    } catch (e) {
+      if (mounted) showAppSnack(context, friendlyError(e), error: true);
+    }
+  }
+
+  Future<void> _deleteHandover(String id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Kaydı Sil'),
+        content: const Text('Bu vardiya devir kaydı kalıcı olarak silinsin mi?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('İptal')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Sil'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await Api.client.from('shift_handovers').delete().eq('id', id);
+      if (mounted) {
+        showAppSnack(context, 'Vardiya devir kaydı silindi.');
+        await _load();
+      }
+    } catch (e) {
+      if (mounted) showAppSnack(context, friendlyError(e), error: true);
+    }
+  }
+
   Future<void> _accept(String id) async {
     try {
       await Api.client.rpc('rpc_accept_shift_handover', params: {'p_handover_id': id});
@@ -387,6 +482,10 @@ class _ShiftHandoverTabState extends State<_ShiftHandoverTab> {
 
   @override
   Widget build(BuildContext context) {
+    final profile = ref.watch(authProvider).profile;
+    final isAdmin = profile?.isSystemAdmin == true;
+    final currentUserId = profile?.id;
+
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _createNew,
@@ -405,6 +504,7 @@ class _ShiftHandoverTabState extends State<_ShiftHandoverTab> {
                   final accepted = r['status'] == 'accepted';
                   final outName = (r['outgoing'] as Map?)?['full_name'] ?? '-';
                   final inName = (r['incoming'] as Map?)?['full_name'];
+                  final canEdit = isAdmin || (currentUserId != null && r['outgoing_user_id']?.toString() == currentUserId);
                   return Card(
                     margin: const EdgeInsets.only(bottom: 8),
                     child: Padding(
@@ -415,11 +515,13 @@ class _ShiftHandoverTabState extends State<_ShiftHandoverTab> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text(
-                                '${r['shift_date']} · ${r['shift_type']}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  color: AppColors.primaryNavy,
+                              Expanded(
+                                child: Text(
+                                  '${r['shift_date']} · ${_shiftLabel(r['shift_type']?.toString())}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.primaryNavy,
+                                  ),
                                 ),
                               ),
                               Chip(
@@ -444,14 +546,34 @@ class _ShiftHandoverTabState extends State<_ShiftHandoverTab> {
                               color: AppColors.textSecondary,
                             ),
                           ),
-                          if (!accepted) ...[
+                          if (!accepted || canEdit || isAdmin) ...[
                             const SizedBox(height: 8),
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: FilledButton(
-                                onPressed: () => _accept(r['id'].toString()),
-                                child: const Text('Teslim Al'),
-                              ),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              alignment: WrapAlignment.end,
+                              children: [
+                                if (canEdit)
+                                  OutlinedButton.icon(
+                                    onPressed: () => _editHandover(r),
+                                    icon: const Icon(Icons.edit_outlined, size: 15),
+                                    label: const Text('Düzenle', style: TextStyle(fontSize: 12)),
+                                  ),
+                                if (isAdmin)
+                                  OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: Colors.red,
+                                    ),
+                                    onPressed: () => _deleteHandover(r['id'].toString()),
+                                    icon: const Icon(Icons.delete_outline, size: 15),
+                                    label: const Text('Sil', style: TextStyle(fontSize: 12)),
+                                  ),
+                                if (!accepted)
+                                  FilledButton(
+                                    onPressed: () => _accept(r['id'].toString()),
+                                    child: const Text('Teslim Al'),
+                                  ),
+                              ],
                             ),
                           ],
                         ],
