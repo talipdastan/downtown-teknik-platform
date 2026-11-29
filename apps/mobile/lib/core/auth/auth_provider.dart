@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config/supabase_config.dart';
 import '../modules/app_module.dart';
 import '../modules/module_registry.dart';
+import '../notifications/notification_service.dart';
 import '../permissions/permission_models.dart';
 import '../utils/error_utils.dart';
 
@@ -98,6 +101,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       final profile = ProfileModel.fromJson(row);
       if (profile.isApproved) {
         state = AuthState(status: AuthStatus.authenticated, profile: profile);
+        unawaited(NotificationService.instance.startListening(profile.id));
       } else {
         state = AuthState(status: AuthStatus.pendingApproval, profile: profile);
       }
@@ -226,6 +230,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> signOut() async {
+    await NotificationService.instance.stopListening();
     final client = SupabaseConfig.clientOrNull;
     if (client != null) {
       await client.auth.signOut();

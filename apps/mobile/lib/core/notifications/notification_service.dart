@@ -11,7 +11,9 @@ import 'package:avm_tech_platform/core/config/supabase_config.dart';
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
-    await Firebase.initializeApp();
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp();
+    }
   } catch (_) {}
 }
 
@@ -22,6 +24,7 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   RealtimeChannel? _channel;
   StreamSubscription<RemoteMessage>? _fcmSub;
+  StreamSubscription<String>? _tokenRefreshSub;
   String? _activeUserId;
   bool _initialized = false;
   bool _firebaseReady = false;
@@ -53,9 +56,16 @@ class NotificationService {
     }
 
     try {
-      await Firebase.initializeApp();
+      if (Firebase.apps.isEmpty) {
+        await Firebase.initializeApp();
+      }
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
       await FirebaseMessaging.instance.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      await FirebaseMessaging.instance.setForegroundNotificationPresentationOptions(
         alert: true,
         badge: true,
         sound: true,
@@ -107,7 +117,14 @@ class NotificationService {
 
     if (_firebaseReady) {
       try {
+        // FCM kayıt token'ının hazır olduğundan emin ol, sonra kullanıcı topic'ine abone ol
+        await FirebaseMessaging.instance.getToken();
         await FirebaseMessaging.instance.subscribeToTopic('user_$userId');
+        _tokenRefreshSub = FirebaseMessaging.instance.onTokenRefresh.listen((_) {
+          if (_activeUserId == userId) {
+            unawaited(FirebaseMessaging.instance.subscribeToTopic('user_$userId'));
+          }
+        });
         _fcmSub = FirebaseMessaging.onMessage.listen((msg) {
           final title = msg.notification?.title ?? 'Downtown Teknik Bildirimi';
           final body = msg.notification?.body ?? '';
@@ -174,6 +191,8 @@ class NotificationService {
     _activeUserId = null;
     await _fcmSub?.cancel();
     _fcmSub = null;
+    await _tokenRefreshSub?.cancel();
+    _tokenRefreshSub = null;
     if (_firebaseReady && prevUser != null) {
       try {
         await FirebaseMessaging.instance.unsubscribeFromTopic('user_$prevUser');
