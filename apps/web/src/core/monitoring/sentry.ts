@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 
 const SENTRY_DSN = process.env.NEXT_PUBLIC_SENTRY_DSN?.trim() || '';
-const RELEASE_VERSION = 'downtown-teknik-web@1.3.7';
+const RELEASE_VERSION = 'downtown-teknik-web@1.3.8';
 
 function parseDsn(dsn: string): { endpoint: string; publicKey: string } | null {
   try {
