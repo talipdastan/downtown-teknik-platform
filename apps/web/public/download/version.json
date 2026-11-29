@@ -1,7 +1,7 @@
 {
-  "version": "1.3.9",
-  "buildNumber": 17,
-  "releaseDate": "2026-11-29T12:45:00+03:00",
+  "version": "1.3.10",
+  "buildNumber": 18,
+  "releaseDate": "2026-11-29T13:13:00+03:00",
   "apkUrl": "https://github.com/talipdastan/downtown-teknik-platform/releases/latest/download/downtown-teknik.apk",
   "apkUrls": {
     "arm64-v8a": "https://github.com/talipdastan/downtown-teknik-platform/releases/latest/download/downtown-teknik-arm64-v8a.apk",
@@ -10,7 +10,7 @@
   },
   "mandatory": false,
   "releaseNotes": [
-    "Ana ekrana Vardiyadaki Personel kartı eklendi: aktif vardiyadaki personel isimleri, bölümleri ve tek dokunuşla arama (telefon) butonu.",
-    "Web Vardiya modülüne personel izin günü seçimi ve otomatik aylık vardiya planlayıcı eklendi."
+    "Vardiya saatleri güncellendi: Sabah 07:30-15:30, Akşam 15:30-23:30, Gece 23:30-07:30.",
+    "Vardiya defteri ve CMMS modüllerine personel/admin düzenleme ve yalnızca admin silme yetkisi eklendi."
   ]
 }
