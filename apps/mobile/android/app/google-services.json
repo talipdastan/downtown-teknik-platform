@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "379520145316",
+    "project_id": "avm-tech",
+    "storage_bucket": "avm-tech.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:379520145316:android:8ca96c5a2fc95de9a91331",
+        "android_client_info": {
+          "package_name": "com.avmtech.avm_tech_platform"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCMw2eRRp9BgKDNx_Bsm-NO-Z1PqMjghcU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:379520145316:android:56a980e80bfae660a91331",
+        "android_client_info": {
+          "package_name": "com.example.avm_tech_mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCMw2eRRp9BgKDNx_Bsm-NO-Z1PqMjghcU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
