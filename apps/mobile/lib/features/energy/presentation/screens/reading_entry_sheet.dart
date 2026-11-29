@@ -4,7 +4,6 @@ import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 
 import 'package:avm_tech_platform/core/database/offline_sync_service.dart';
-import 'package:avm_tech_platform/core/network/api_client.dart';
 import 'package:avm_tech_platform/core/theme/app_theme.dart';
 import 'package:avm_tech_platform/core/utils/error_utils.dart';
 import 'package:avm_tech_platform/core/widgets/common_widgets.dart';
@@ -95,19 +94,16 @@ class _ReadingEntrySheetState extends State<_ReadingEntrySheet> {
     final cleanNotes = _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim();
 
     try {
-      await Api.client.rpc(
-        'rpc_record_meter_reading',
-        params: {
-          'p_meter_id': widget.meter.id,
-          'p_reading_date': readingDateIso,
-          'p_active_value': active,
-          'p_inductive_value': ind,
-          'p_capacitive_value': cap,
-          'p_index_value': index,
-          'p_notes': cleanNotes,
-          'p_overwrite': overwrite,
-          'p_client_mutation_id': clientMutationId,
-        },
+      await EnergyRepository.recordMeterReading(
+        meterId: widget.meter.id,
+        readingDateIso: readingDateIso,
+        activeValue: active,
+        inductiveValue: ind,
+        capacitiveValue: cap,
+        indexValue: index,
+        notes: cleanNotes,
+        overwrite: overwrite,
+        clientMutationId: clientMutationId,
       );
 
       if (!mounted) return;

@@ -291,6 +291,37 @@ class EnergyRepository {
     }
   }
 
+  static Future<void> setupDefaultMeters() async {
+    await Api.client.rpc('rpc_setup_default_meters');
+  }
+
+  static Future<void> recordMeterReading({
+    required String meterId,
+    required String readingDateIso,
+    double? activeValue,
+    double? inductiveValue,
+    double? capacitiveValue,
+    double? indexValue,
+    String? notes,
+    required bool overwrite,
+    required String clientMutationId,
+  }) async {
+    await Api.client.rpc(
+      'rpc_record_meter_reading',
+      params: {
+        'p_meter_id': meterId,
+        'p_reading_date': readingDateIso,
+        'p_active_value': activeValue,
+        'p_inductive_value': inductiveValue,
+        'p_capacitive_value': capacitiveValue,
+        'p_index_value': indexValue,
+        'p_notes': notes,
+        'p_overwrite': overwrite,
+        'p_client_mutation_id': clientMutationId,
+      },
+    );
+  }
+
   static Future<void> softDeleteMeter(String meterId) async {
     await Api.client.rpc(
       'rpc_soft_delete_meter',

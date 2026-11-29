@@ -107,6 +107,8 @@ void main() {
       'lib/features/energy/presentation/screens/energy_invoices_screen.dart',
       'lib/features/energy/presentation/screens/meter_detail_screen.dart',
       'lib/features/energy/presentation/screens/meter_list_screen.dart',
+      'lib/features/energy/presentation/screens/energy_home_screen.dart',
+      'lib/features/energy/presentation/screens/reading_entry_sheet.dart',
       'lib/features/work_tracking/presentation/screens/create_ticket_screen.dart',
       'lib/features/work_tracking/presentation/screens/manager_work_orders_screen.dart',
       'lib/features/work_tracking/presentation/screens/technician_work_order_detail_screen.dart',

@@ -16,6 +16,10 @@
 -keep class com.google.firebase.** { *; }
 -keep class com.dexterous.flutterlocalnotifications.** { *; }
 -keepattributes *Annotation*
+
+# Firebase Crashlytics: okunabilir stack trace icin kaynak/satir bilgisi
+-keepattributes SourceFile,LineNumberTable
+-keep public class * extends java.lang.Exception
 -keepclassmembers class * {
     @androidx.annotation.Keep <fields>;
     @androidx.annotation.Keep <methods>;

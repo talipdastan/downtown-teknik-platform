@@ -4,7 +4,6 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import 'package:avm_tech_platform/core/auth/auth_provider.dart';
-import 'package:avm_tech_platform/core/network/api_client.dart';
 import 'package:avm_tech_platform/core/notifications/notification_service.dart';
 import 'package:avm_tech_platform/core/permissions/permission_models.dart';
 import 'package:avm_tech_platform/core/theme/app_theme.dart';
@@ -221,8 +220,8 @@ class _EnergyHomeScreenState extends ConsumerState<EnergyHomeScreen> {
                               : () async {
                                   setState(() => _settingUpDefaults = true);
                                   try {
-                                    await Api.client.rpc(
-                                        'rpc_setup_default_meters');
+                                    await EnergyRepository
+                                        .setupDefaultMeters();
                                     ref.invalidate(
                                         energyDashboardProvider(period));
                                     if (context.mounted) {
