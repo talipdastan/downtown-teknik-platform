@@ -62,6 +62,22 @@ class MainActivity : FlutterActivity() {
                             result.error("OPEN_ERROR", e.localizedMessage, null)
                         }
                     }
+                    "dialPhoneNumber" -> {
+                        val phone = call.argument<String>("phone")
+                        if (phone.isNullOrBlank()) {
+                            result.error("INVALID_PHONE", "Telefon numarası boş olamaz", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("DIAL_ERROR", e.localizedMessage, null)
+                        }
+                    }
                     "getSupportedAbis" -> {
                         result.success(Build.SUPPORTED_ABIS.toList())
                     }

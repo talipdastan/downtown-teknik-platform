@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   BookOpen,
+  CalendarDays,
   CheckCircle2,
   Clock,
   Plus,
@@ -13,6 +14,7 @@ import {
 import { createClient } from '@/core/supabase/client';
 import { formatDate, formatDateTime } from '@/core/constants';
 import { useDashboardAuth } from '@/core/DashboardContext';
+import ShiftRosterPlanner from '@/features/shifts/ShiftRosterPlanner';
 
 type ShiftRow = {
   id: string;
@@ -39,6 +41,7 @@ const SHIFT_LABELS: Record<ShiftRow['shift_type'], string> = {
 export default function ShiftHandoversPage() {
   const { profile } = useDashboardAuth();
   const queryClient = useQueryClient();
+  const [activeTab, setActiveTab] = useState<'roster' | 'handover'>('roster');
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [shiftDate, setShiftDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -113,17 +116,53 @@ export default function ShiftHandoversPage() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
-          KURUMSAL CMMS · NÖBET DEFTERİ
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+            KURUMSAL CMMS · VARDİYA MODÜLÜ
+          </div>
+          <h1 className="mt-0.5 text-2xl font-extrabold text-navy">
+            {activeTab === 'roster' ? 'Vardiya Listesi & Aylık Planlama' : 'Dijital Vardiya Devir Teslim Defteri'}
+          </h1>
+          <p className="mt-1 text-sm text-slate-500">
+            {activeTab === 'roster'
+              ? 'Personel haftalık izin günlerini seçip aylık vardiya listesini otomatik oluşturun; Android ana ekranda anlık yayınlanır.'
+              : 'Vardiya geçişlerinde açık acil/öncelikli işler ve son 24 saat enerji alarmları otomatik kaydedilir; gelen vardiya dijital imzayla teslim alır.'}
+          </p>
         </div>
-        <h1 className="mt-0.5 text-2xl font-extrabold text-navy">
-          Dijital Vardiya Devir Teslim Defteri
-        </h1>
-        <p className="mt-1 text-sm text-slate-500">
-          Vardiya geçişlerinde açık acil/öncelikli işler ve son 24 saat enerji alarmları otomatik kaydedilir; gelen vardiya dijital imzayla teslim alır.
-        </p>
+
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm print:hidden">
+          <button
+            type="button"
+            onClick={() => setActiveTab('roster')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
+              activeTab === 'roster'
+                ? 'bg-navy text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <CalendarDays className="h-3.5 w-3.5" />
+            Vardiya Listesi
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('handover')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
+              activeTab === 'handover'
+                ? 'bg-navy text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            Devir Teslim Defteri
+          </button>
+        </div>
       </div>
+
+      {activeTab === 'roster' ? (
+        <ShiftRosterPlanner />
+      ) : (
+        <>
 
       {msg && (
         <div
@@ -273,6 +312,8 @@ export default function ShiftHandoversPage() {
           ))
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

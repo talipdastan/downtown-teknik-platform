@@ -5,9 +5,11 @@ import 'package:go_router/go_router.dart';
 import '../auth/auth_provider.dart';
 import '../modules/app_module.dart';
 import '../permissions/permission_models.dart';
+import '../shifts/on_shift_staff_provider.dart';
 import '../theme/app_theme.dart';
 import '../update/app_update_service.dart';
 import '../widgets/modern_shell_widgets.dart';
+import '../widgets/on_shift_staff_card.dart';
 
 /// Platform Ana Ekranı (Tasarım B – Lacivert & Turkuaz):
 /// En üstte İsim Soy İsim + Ünvan, ortada kompakt modül kartları, altta yüzen bar.
@@ -60,6 +62,7 @@ class _ModuleLauncherScreenState extends ConsumerState<ModuleLauncherScreen> {
         body: RefreshIndicator(
           onRefresh: () async {
             ref.invalidate(systemModulesProvider);
+            ref.invalidate(todayShiftsProvider);
             await ref.read(authProvider.notifier).loadProfile(profile.id);
           },
           child: ListView(
@@ -90,6 +93,7 @@ class _ModuleLauncherScreenState extends ConsumerState<ModuleLauncherScreen> {
                 )
               else
                 ...visibleModules.map((mod) => _ModuleCard(module: mod)),
+              const OnShiftStaffCard(),
               if (profile.role != 'employee') ...[
                 const SizedBox(height: 8),
                 const Padding(
