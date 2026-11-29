@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { captureWebException } from '@/core/monitoring/sentry';
 
 export default function GlobalError({
   error,
@@ -11,7 +12,10 @@ export default function GlobalError({
   reset: () => void;
 }) {
   useEffect(() => {
-    // Hata ayrıntısı geliştirme konsolunda kalır, kullanıcıya temiz Türkçe mesaj gösterilir.
+    captureWebException(error, {
+      source: 'global-error',
+      digest: error?.digest,
+    });
   }, [error]);
 
   return (

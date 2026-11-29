@@ -1,7 +1,9 @@
 'use client';
 
+import { useEffect } from 'react';
 import Link from 'next/link';
 import { AlertTriangle, Home, RotateCcw } from 'lucide-react';
+import { captureWebException } from '@/core/monitoring/sentry';
 
 export default function RootError({
   error,
@@ -10,6 +12,12 @@ export default function RootError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  useEffect(() => {
+    captureWebException(error, {
+      source: 'root-error',
+      digest: error?.digest,
+    });
+  }, [error]);
   return (
     <div className="flex min-h-screen items-center justify-center bg-canvas p-6">
       <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-6 text-center shadow-sm">

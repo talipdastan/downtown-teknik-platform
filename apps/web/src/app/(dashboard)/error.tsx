@@ -1,7 +1,9 @@
 'use client';
 
+import { useEffect } from 'react';
 import Link from 'next/link';
 import { AlertTriangle, Home, RotateCcw } from 'lucide-react';
+import { captureWebException } from '@/core/monitoring/sentry';
 
 export default function DashboardError({
   error,
@@ -10,6 +12,12 @@ export default function DashboardError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  useEffect(() => {
+    captureWebException(error, {
+      source: 'dashboard-error',
+      digest: error?.digest,
+    });
+  }, [error]);
   return (
     <div className="mx-auto my-12 max-w-lg rounded-2xl border border-red-200 bg-white p-6 text-center shadow-sm">
       <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-red-50 text-red-600">

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { PwaRegistrar } from '@/components/PwaRegistrar';
+import { SentryErrorListener } from '@/core/monitoring/sentry';
 import { AppProviders } from './providers';
 
 export const metadata: Metadata = {
@@ -35,6 +36,7 @@ export default function RootLayout({
       <body className="min-h-screen antialiased">
         <AppProviders>
           <PwaRegistrar />
+          <SentryErrorListener />
           {children}
         </AppProviders>
       </body>
