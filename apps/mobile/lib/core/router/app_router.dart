@@ -9,6 +9,7 @@ import '../screens/cmms_hub_screen.dart';
 import '../screens/equipment_passport_screen.dart';
 import '../screens/login_screen.dart';
 import '../screens/module_launcher_screen.dart';
+import '../screens/monthly_shift_list_screen.dart';
 import '../screens/notifications_screen.dart';
 import '../screens/pending_approval_screen.dart';
 import '../screens/profile_screen.dart';
@@ -136,6 +137,10 @@ final routerProvider = Provider<GoRouter>((ref) {
           final tab = int.tryParse(state.uri.queryParameters['tab'] ?? '0') ?? 0;
           return CmmsHubScreen(initialTab: tab);
         },
+      ),
+      GoRoute(
+        path: '/shifts/monthly',
+        builder: (context, state) => const MonthlyShiftListScreen(),
       ),
       // Tüm kayıtlı modüllerin rotaları otomatik olarak eklenir
       ...registry.buildAllRoutes(),

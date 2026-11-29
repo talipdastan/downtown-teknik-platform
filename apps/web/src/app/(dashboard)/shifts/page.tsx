@@ -4,10 +4,11 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  ArrowRightCircle,
+  BellRing,
   BookOpen,
   CalendarDays,
   CheckCircle2,
-  Clock,
   Pencil,
   Plus,
   Trash2,
@@ -18,12 +19,24 @@ import { formatDate, formatDateTime } from '@/core/constants';
 import { useDashboardAuth } from '@/core/DashboardContext';
 import ShiftRosterPlanner from '@/features/shifts/ShiftRosterPlanner';
 
+type TargetRecipient = {
+  full_name?: string;
+  department?: string;
+  shift_code?: string;
+  shift_date?: string;
+};
+
 type ShiftRow = {
   id: string;
   outgoing_user_id: string;
   shift_date: string;
   shift_type: 'morning' | 'evening' | 'night';
+  branch_group: 'electrical' | 'mechanical' | 'all';
   summary_notes: string;
+  completed_work: string | null;
+  pending_work: string | null;
+  important_notes: string | null;
+  target_recipients: TargetRecipient[] | null;
   incoming_notes: string | null;
   status: 'pending_acceptance' | 'accepted';
   handed_over_at: string;
@@ -41,6 +54,12 @@ const SHIFT_LABELS: Record<ShiftRow['shift_type'], string> = {
   night: 'Gece Vardiyası (23:30 - 07:30)',
 };
 
+const BRANCH_LABELS: Record<ShiftRow['branch_group'], string> = {
+  electrical: 'ELEKTRİK',
+  mechanical: 'MEKANİK / İNŞAAT',
+  all: 'TÜM TEKNİK EKİP',
+};
+
 export default function ShiftHandoversPage() {
   const { profile } = useDashboardAuth();
   const queryClient = useQueryClient();
@@ -49,15 +68,19 @@ export default function ShiftHandoversPage() {
 
   const [shiftDate, setShiftDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [shiftType, setShiftType] = useState<ShiftRow['shift_type']>('morning');
-  const [summaryNotes, setSummaryNotes] = useState('');
+  const [branchGroup, setBranchGroup] = useState<'' | 'electrical' | 'mechanical' | 'all'>('');
+  const [completedWork, setCompletedWork] = useState('');
+  const [pendingWork, setPendingWork] = useState('');
+  const [importantNotes, setImportantNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // Düzenleme durumu (devreden personel veya system_admin)
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDate, setEditDate] = useState('');
   const [editType, setEditType] = useState<ShiftRow['shift_type']>('morning');
-  const [editSummary, setEditSummary] = useState('');
-  const [editIncoming, setEditIncoming] = useState('');
+  const [editCompleted, setEditCompleted] = useState('');
+  const [editPending, setEditPending] = useState('');
+  const [editNotes, setEditNotes] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
   const isAdmin = profile?.role === 'system_admin';
@@ -69,7 +92,7 @@ export default function ShiftHandoversPage() {
       const { data, error } = await supabase
         .from('shift_handovers')
         .select(
-          'id, outgoing_user_id, shift_date, shift_type, summary_notes, incoming_notes, status, handed_over_at, accepted_at, open_critical_snapshot, energy_alerts_snapshot, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), incoming:profiles!shift_handovers_incoming_user_id_fkey(full_name), departments(name)'
+          'id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, incoming_notes, status, handed_over_at, accepted_at, open_critical_snapshot, energy_alerts_snapshot, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), incoming:profiles!shift_handovers_incoming_user_id_fkey(full_name), departments(name)'
         )
         .order('shift_date', { ascending: false })
         .order('handed_over_at', { ascending: false })
@@ -85,7 +108,10 @@ export default function ShiftHandoversPage() {
 
   async function handleCreateHandover(e: React.FormEvent) {
     e.preventDefault();
-    if (!summaryNotes.trim()) return;
+    if (!completedWork.trim() && !pendingWork.trim() && !importantNotes.trim()) {
+      setMsg({ type: 'err', text: 'En az bir alan (Yapılan İşler, Devam Edilecek İşler veya Not) doldurulmalıdır.' });
+      return;
+    }
     setSubmitting(true);
     setMsg(null);
     try {
@@ -94,14 +120,20 @@ export default function ShiftHandoversPage() {
         p_shift_date: shiftDate,
         p_shift_type: shiftType,
         p_department_id: profile?.department_id ?? null,
-        p_summary_notes: summaryNotes.trim(),
+        p_summary_notes: null,
+        p_branch_group: branchGroup || null,
+        p_completed_work: completedWork.trim() || null,
+        p_pending_work: pendingWork.trim() || null,
+        p_important_notes: importantNotes.trim() || null,
       });
       if (error) throw error;
       setMsg({
         type: 'ok',
-        text: 'Vardiya devri oluşturuldu; açık kritik arızalar ve enerji alarmları otomatik iliştirildi.',
+        text: 'Vardiya notları onay beklemeden kaydedildi ve bir sonraki vardiyadaki branş ekibine bildirim olarak iletildi.',
       });
-      setSummaryNotes('');
+      setCompletedWork('');
+      setPendingWork('');
+      setImportantNotes('');
       await loadAll();
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Vardiya devri oluşturulamadı.' });
@@ -110,46 +142,41 @@ export default function ShiftHandoversPage() {
     }
   }
 
-  async function handleAccept(id: string) {
-    const incomingNote = window.prompt('Teslim alma notu (opsiyonel):') ?? '';
-    setMsg(null);
-    try {
-      const supabase = createClient();
-      const { error } = await supabase.rpc('rpc_accept_shift_handover', {
-        p_handover_id: id,
-        p_incoming_notes: incomingNote.trim() || null,
-      });
-      if (error) throw error;
-      setMsg({ type: 'ok', text: 'Vardiya başarıyla teslim alındı ve dijital olarak imzalandı.' });
-      await loadAll();
-    } catch (err) {
-      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Teslim alma başarısız.' });
-    }
-  }
-
   function startEdit(r: ShiftRow) {
     setEditingId(r.id);
     setEditDate(r.shift_date);
     setEditType(r.shift_type);
-    setEditSummary(r.summary_notes);
-    setEditIncoming(r.incoming_notes ?? '');
+    setEditCompleted(r.completed_work ?? r.summary_notes ?? '');
+    setEditPending(r.pending_work ?? '');
+    setEditNotes(r.important_notes ?? '');
     setMsg(null);
   }
 
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
-    if (!editingId || !editSummary.trim()) return;
+    if (!editingId) return;
+    if (!editCompleted.trim() && !editPending.trim() && !editNotes.trim()) return;
     setSavingEdit(true);
     setMsg(null);
     try {
+      const summary = [
+        editCompleted.trim() ? `Yapılan İşler: ${editCompleted.trim()}` : '',
+        editPending.trim() ? `Devam Edilecek İşler: ${editPending.trim()}` : '',
+        editNotes.trim() ? `Notlar: ${editNotes.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
       const supabase = createClient();
       const { error } = await supabase
         .from('shift_handovers')
         .update({
           shift_date: editDate,
           shift_type: editType,
-          summary_notes: editSummary.trim(),
-          incoming_notes: editIncoming.trim() || null,
+          completed_work: editCompleted.trim() || null,
+          pending_work: editPending.trim() || null,
+          important_notes: editNotes.trim() || null,
+          summary_notes: summary,
         })
         .eq('id', editingId);
       if (error) throw error;
@@ -186,12 +213,12 @@ export default function ShiftHandoversPage() {
             KURUMSAL CMMS · VARDİYA MODÜLÜ
           </div>
           <h1 className="mt-0.5 text-2xl font-extrabold text-navy">
-            {activeTab === 'roster' ? 'Vardiya Listesi & Aylık Planlama' : 'Dijital Vardiya Devir Teslim Defteri'}
+            {activeTab === 'roster' ? 'Vardiya Listesi & Aylık Planlama' : 'Vardiya Devir Defteri'}
           </h1>
           <p className="mt-1 text-sm text-slate-500">
             {activeTab === 'roster'
               ? 'Personel haftalık izin günlerini seçip aylık vardiya listesini otomatik oluşturun; Android ana ekranda anlık yayınlanır.'
-              : 'Vardiya geçişlerinde açık acil/öncelikli işler ve son 24 saat enerji alarmları otomatik kaydedilir; gelen vardiya dijital imzayla teslim alır.'}
+              : 'Onay beklemeden yapılan işler ve devam edilecek işleri yazın; bir sonraki vardiyadaki kendi branş ekibine otomatik bildirim gider.'}
           </p>
         </div>
 
@@ -227,234 +254,308 @@ export default function ShiftHandoversPage() {
         <ShiftRosterPlanner />
       ) : (
         <>
+          {msg && (
+            <div
+              className={`rounded-xl border p-3 text-sm font-medium ${
+                msg.type === 'ok'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-red-200 bg-red-50 text-red-700'
+              }`}
+            >
+              {msg.text}
+            </div>
+          )}
 
-      {msg && (
-        <div
-          className={`rounded-xl border p-3 text-sm font-medium ${
-            msg.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : 'border-red-200 bg-red-50 text-red-700'
-          }`}
-        >
-          {msg.text}
-        </div>
-      )}
-
-      {/* Yeni Devir Formu */}
-      <form onSubmit={handleCreateHandover} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-navy">
-          <BookOpen className="h-4 w-4" />
-          Vardiya Devir Kaydı Aç
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <input
-            type="date"
-            required
-            value={shiftDate}
-            onChange={(e) => setShiftDate(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm"
-          />
-          <select
-            value={shiftType}
-            onChange={(e) => setShiftType(e.target.value as ShiftRow['shift_type'])}
-            className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm"
-          >
-            <option value="morning">Sabah Vardiyası (07:30 - 15:30)</option>
-            <option value="evening">Akşam Vardiyası (15:30 - 23:30)</option>
-            <option value="night">Gece Vardiyası (23:30 - 07:30)</option>
-          </select>
-        </div>
-        <textarea
-          required
-          rows={3}
-          placeholder="Vardiya özeti, takip edilmesi gereken sistemler, devam eden çalışmalar ve özel notlar..."
-          value={summaryNotes}
-          onChange={(e) => setSummaryNotes(e.target.value)}
-          className="w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm"
-        />
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={submitting}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-navy px-4 py-2 text-xs font-bold text-white hover:bg-navy-hover disabled:opacity-50"
-          >
-            <Plus className="h-4 w-4" />
-            {submitting ? 'Kaydediliyor...' : 'Vardiyayı Devret'}
-          </button>
-        </div>
-      </form>
-
-      {/* Kayıt Listesi */}
-      <div className="space-y-3">
-        {loading ? (
-          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-400">
-            Yükleniyor...
-          </div>
-        ) : rows.length === 0 ? (
-          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-400">
-            Henüz vardiya devir kaydı oluşturulmadı.
-          </div>
-        ) : (
-          rows.map((r) => (
-            <div key={r.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-extrabold text-navy">
-                      {formatDate(r.shift_date)} · {SHIFT_LABELS[r.shift_type]}
-                    </span>
-                    {r.status === 'accepted' ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Teslim Alındı
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">
-                        <Clock className="h-3.5 w-3.5" />
-                        Teslim Onayı Bekliyor
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1 text-xs text-slate-500">
-                    Devreden: <strong>{r.outgoing?.full_name ?? '-'}</strong> ({formatDateTime(r.handed_over_at)})
-                    {r.incoming?.full_name && (
-                      <> · Teslim Alan: <strong>{r.incoming.full_name}</strong> ({r.accepted_at ? formatDateTime(r.accepted_at) : ''})</>
-                    )}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {r.status === 'pending_acceptance' && (
-                    <button
-                      type="button"
-                      onClick={() => handleAccept(r.id)}
-                      className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-                    >
-                      Teslim Al & İmzala
-                    </button>
-                  )}
-                  {(isAdmin || profile?.id === r.outgoing_user_id) && (
-                    <button
-                      type="button"
-                      onClick={() => startEdit(r)}
-                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy hover:bg-slate-50"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      Düzenle
-                    </button>
-                  )}
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteHandover(r.id)}
-                      className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Sil
-                    </button>
-                  )}
-                </div>
+          {/* Yeni Yapılandırılmış Vardiya Devri Formu */}
+          <form onSubmit={handleCreateHandover} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-navy">
+                <BookOpen className="h-4 w-4" />
+                Vardiya Devir Notu İlet (Onaysız · Otomatik Bildirim)
               </div>
+              <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
+                <BellRing className="h-3 w-3" />
+                Sonraki vardiyadaki branş ekibine anında bildirim gider
+              </span>
+            </div>
 
-              {editingId === r.id ? (
-                <form onSubmit={handleSaveEdit} className="mt-3 space-y-2.5 rounded-xl border border-navy/20 bg-canvas p-3">
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <input
-                      type="date"
-                      required
-                      value={editDate}
-                      onChange={(e) => setEditDate(e.target.value)}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                    <select
-                      value={editType}
-                      onChange={(e) => setEditType(e.target.value as ShiftRow['shift_type'])}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                    >
-                      <option value="morning">Sabah Vardiyası (07:30 - 15:30)</option>
-                      <option value="evening">Akşam Vardiyası (15:30 - 23:30)</option>
-                      <option value="night">Gece Vardiyası (23:30 - 07:30)</option>
-                    </select>
-                  </div>
-                  <textarea
-                    required
-                    rows={3}
-                    value={editSummary}
-                    onChange={(e) => setEditSummary(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                  />
-                  {r.status === 'accepted' && (
-                    <input
-                      type="text"
-                      placeholder="Teslim alan notu (opsiyonel)"
-                      value={editIncoming}
-                      onChange={(e) => setEditIncoming(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                  )}
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditingId(null)}
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600"
-                    >
-                      İptal
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={savingEdit}
-                      className="rounded-lg bg-navy px-3 py-1.5 text-xs font-bold text-white hover:bg-navy-hover disabled:opacity-50"
-                    >
-                      {savingEdit ? 'Kaydediliyor...' : 'Değişiklikleri Kaydet'}
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <>
-                  <p className="mt-3 rounded-xl bg-canvas p-3 text-sm text-slate-700">{r.summary_notes}</p>
-                  {r.incoming_notes && (
-                    <p className="mt-2 rounded-xl bg-emerald-50 p-2.5 text-xs text-emerald-900">
-                      <strong>Teslim Alan Notu:</strong> {r.incoming_notes}
-                    </p>
-                  )}
-                </>
-              )}
+            <div className="grid gap-3 sm:grid-cols-3">
+              <input
+                type="date"
+                required
+                value={shiftDate}
+                onChange={(e) => setShiftDate(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm"
+              />
+              <select
+                value={shiftType}
+                onChange={(e) => setShiftType(e.target.value as ShiftRow['shift_type'])}
+                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm"
+              >
+                <option value="morning">Sabah Vardiyası (07:30 - 15:30)</option>
+                <option value="evening">Akşam Vardiyası (15:30 - 23:30)</option>
+                <option value="night">Gece Vardiyası (23:30 - 07:30)</option>
+              </select>
+              <select
+                value={branchGroup}
+                onChange={(e) => setBranchGroup(e.target.value as '' | 'electrical' | 'mechanical' | 'all')}
+                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-semibold text-navy"
+              >
+                <option value="">Branş: Otomatik (Kendi Branşım)</option>
+                <option value="electrical">Elektrik Ekibine İlet</option>
+                <option value="mechanical">Mekanik / İnşaat Ekibine İlet</option>
+                <option value="all">Tüm Teknik Ekibe İlet</option>
+              </select>
+            </div>
 
-              <div className="mt-3 grid gap-3 md:grid-cols-2">
-                {Array.isArray(r.open_critical_snapshot) && r.open_critical_snapshot.length > 0 && (
-                  <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3 text-xs">
-                    <div className="mb-1 flex items-center gap-1 font-extrabold text-rose-800">
-                      <AlertTriangle className="h-3.5 w-3.5" />
-                      Devir Anındaki Açık Kritik İşler ({r.open_critical_snapshot.length})
-                    </div>
-                    <ul className="space-y-1 text-slate-700">
-                      {r.open_critical_snapshot.slice(0, 5).map((t, i) => (
-                        <li key={i}>
-                          <strong>{t.ticket_number ?? 'Kayıt'}</strong>: {t.description}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {Array.isArray(r.energy_alerts_snapshot) && r.energy_alerts_snapshot.length > 0 && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3 text-xs">
-                    <div className="mb-1 flex items-center gap-1 font-extrabold text-amber-900">
-                      <Zap className="h-3.5 w-3.5" />
-                      Son 24 Saat Reaktif Enerji Alarmları ({r.energy_alerts_snapshot.length})
-                    </div>
-                    <ul className="space-y-1 text-slate-700">
-                      {r.energy_alerts_snapshot.map((a, i) => (
-                        <li key={i}>
-                          <strong>{a.meter_name}</strong> – End: %{a.inductive_percent ?? 0} / Kap: %{a.capacitive_percent ?? 0}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+            <div className="grid gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-extrabold text-emerald-800">
+                  1. Vardiyada Yapılan İşler
+                </label>
+                <textarea
+                  rows={3}
+                  placeholder="Bu vardiyada tamamlanan arızalar, bakımlar, kontroller..."
+                  value={completedWork}
+                  onChange={(e) => setCompletedWork(e.target.value)}
+                  className="w-full rounded-xl border border-emerald-200 bg-emerald-50/30 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-extrabold text-amber-900">
+                  2. Bir Sonraki Vardiyanın Devam Edeceği İşler
+                </label>
+                <textarea
+                  rows={3}
+                  placeholder="Yarım kalan işler, takip edilmesi gereken arızalar, parça bekleyenler..."
+                  value={pendingWork}
+                  onChange={(e) => setPendingWork(e.target.value)}
+                  className="w-full rounded-xl border border-amber-200 bg-amber-50/40 px-3 py-2 text-sm"
+                />
               </div>
             </div>
-          ))
-        )}
-      </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-extrabold text-slate-600">
+                3. Önemli Uyarı / Ekipman / Genel Notlar (Opsiyonel)
+              </label>
+              <textarea
+                rows={2}
+                placeholder="Özel dikkat gerektiren cihazlar, taşeron girişi, sayaç/alarm notları..."
+                value={importantNotes}
+                onChange={(e) => setImportantNotes(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={submitting}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-navy px-4 py-2 text-xs font-bold text-white hover:bg-navy-hover disabled:opacity-50"
+              >
+                <Plus className="h-4 w-4" />
+                {submitting ? 'İletiliyor...' : 'Vardiyayı Devret & Bildir'}
+              </button>
+            </div>
+          </form>
+
+          {/* Kayıt Listesi */}
+          <div className="space-y-3">
+            {loading ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-400">
+                Yükleniyor...
+              </div>
+            ) : rows.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-400">
+                Henüz vardiya devir kaydı oluşturulmadı.
+              </div>
+            ) : (
+              rows.map((r) => {
+                const recipients = Array.isArray(r.target_recipients) ? r.target_recipients : [];
+                return (
+                  <div key={r.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-extrabold text-navy">
+                            {formatDate(r.shift_date)} · {SHIFT_LABELS[r.shift_type]}
+                          </span>
+                          <span className="rounded-full bg-navy/10 px-2.5 py-0.5 text-[11px] font-extrabold text-navy">
+                            {BRANCH_LABELS[r.branch_group ?? 'all'] ?? 'TEKNİK'}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            İletildi
+                          </span>
+                        </div>
+                        <div className="mt-1 text-xs text-slate-500">
+                          Devreden: <strong>{r.outgoing?.full_name ?? '-'}</strong> ({formatDateTime(r.handed_over_at)})
+                        </div>
+                        {recipients.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="inline-flex items-center gap-1 font-bold text-sky-800">
+                              <BellRing className="h-3 w-3" />
+                              Bildirilen Sonraki Vardiya:
+                            </span>
+                            {recipients.map((rec, idx) => (
+                              <span
+                                key={idx}
+                                className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-bold text-sky-900"
+                              >
+                                {rec.full_name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(isAdmin || profile?.id === r.outgoing_user_id) && (
+                          <button
+                            type="button"
+                            onClick={() => startEdit(r)}
+                            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy hover:bg-slate-50"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            Düzenle
+                          </button>
+                        )}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteHandover(r.id)}
+                            className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Sil
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {editingId === r.id ? (
+                      <form onSubmit={handleSaveEdit} className="mt-3 space-y-2.5 rounded-xl border border-navy/20 bg-canvas p-3">
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <input
+                            type="date"
+                            required
+                            value={editDate}
+                            onChange={(e) => setEditDate(e.target.value)}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                          />
+                          <select
+                            value={editType}
+                            onChange={(e) => setEditType(e.target.value as ShiftRow['shift_type'])}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                          >
+                            <option value="morning">Sabah Vardiyası (07:30 - 15:30)</option>
+                            <option value="evening">Akşam Vardiyası (15:30 - 23:30)</option>
+                            <option value="night">Gece Vardiyası (23:30 - 07:30)</option>
+                          </select>
+                        </div>
+                        <textarea
+                          rows={2}
+                          placeholder="Vardiyada yapılan işler..."
+                          value={editCompleted}
+                          onChange={(e) => setEditCompleted(e.target.value)}
+                          className="w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <textarea
+                          rows={2}
+                          placeholder="Bir sonraki vardiyanın devam edeceği işler..."
+                          value={editPending}
+                          onChange={(e) => setEditPending(e.target.value)}
+                          className="w-full rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <textarea
+                          rows={2}
+                          placeholder="Önemli uyarı / genel notlar..."
+                          value={editNotes}
+                          onChange={(e) => setEditNotes(e.target.value)}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(null)}
+                            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600"
+                          >
+                            İptal
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingEdit}
+                            className="rounded-lg bg-navy px-3 py-1.5 text-xs font-bold text-white hover:bg-navy-hover disabled:opacity-50"
+                          >
+                            {savingEdit ? 'Kaydediliyor...' : 'Değişiklikleri Kaydet'}
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div className="mt-3 space-y-2">
+                        {(r.completed_work || (!r.pending_work && !r.important_notes && r.summary_notes)) && (
+                          <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 text-sm text-slate-800">
+                            <div className="mb-1 flex items-center gap-1.5 text-xs font-extrabold text-emerald-800">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Vardiyada Yapılan İşler
+                            </div>
+                            <p className="whitespace-pre-line">{r.completed_work ?? r.summary_notes}</p>
+                          </div>
+                        )}
+                        {r.pending_work && (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-sm text-slate-900">
+                            <div className="mb-1 flex items-center gap-1.5 text-xs font-extrabold text-amber-900">
+                              <ArrowRightCircle className="h-3.5 w-3.5" />
+                              Sonraki Vardiyanın Devam Edeceği İşler
+                            </div>
+                            <p className="whitespace-pre-line">{r.pending_work}</p>
+                          </div>
+                        )}
+                        {r.important_notes && (
+                          <div className="rounded-xl bg-canvas p-3 text-xs text-slate-700">
+                            <strong>Önemli Notlar:</strong> {r.important_notes}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="mt-3 grid gap-3 md:grid-cols-2">
+                      {Array.isArray(r.open_critical_snapshot) && r.open_critical_snapshot.length > 0 && (
+                        <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3 text-xs">
+                          <div className="mb-1 flex items-center gap-1 font-extrabold text-rose-800">
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                            Devir Anındaki Açık Kritik İşler ({r.open_critical_snapshot.length})
+                          </div>
+                          <ul className="space-y-1 text-slate-700">
+                            {r.open_critical_snapshot.slice(0, 5).map((t, i) => (
+                              <li key={i}>
+                                <strong>{t.ticket_number ?? 'Kayıt'}</strong>: {t.description}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {Array.isArray(r.energy_alerts_snapshot) && r.energy_alerts_snapshot.length > 0 && (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3 text-xs">
+                          <div className="mb-1 flex items-center gap-1 font-extrabold text-amber-900">
+                            <Zap className="h-3.5 w-3.5" />
+                            Son 24 Saat Reaktif Enerji Alarmları ({r.energy_alerts_snapshot.length})
+                          </div>
+                          <ul className="space-y-1 text-slate-700">
+                            {r.energy_alerts_snapshot.map((a, i) => (
+                              <li key={i}>
+                                <strong>{a.meter_name}</strong> – End: %{a.inductive_percent ?? 0} / Kap: %{a.capacitive_percent ?? 0}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </>
       )}
     </div>

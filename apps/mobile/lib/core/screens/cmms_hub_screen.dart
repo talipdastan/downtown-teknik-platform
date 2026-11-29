@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../auth/auth_provider.dart';
 import '../network/api_client.dart';
@@ -301,6 +302,17 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     }
   }
 
+  String _branchLabel(String? branch) {
+    switch (branch) {
+      case 'electrical':
+        return 'ELEKTRİK';
+      case 'mechanical':
+        return 'MEKANİK';
+      default:
+        return 'TEKNİK';
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -312,7 +324,7 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     try {
       final data = await Api.client
           .from('shift_handovers')
-          .select('id, outgoing_user_id, shift_date, shift_type, summary_notes, incoming_notes, status, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), incoming:profiles!shift_handovers_incoming_user_id_fkey(full_name)')
+          .select('id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, status, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name)')
           .order('shift_date', ascending: false)
           .order('handed_over_at', ascending: false)
           .limit(30);
@@ -331,55 +343,101 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
   }
 
   Future<void> _createNew() async {
-    final noteCtrl = TextEditingController();
+    final completedCtrl = TextEditingController();
+    final pendingCtrl = TextEditingController();
+    final notesCtrl = TextEditingController();
     var shiftType = 'morning';
+    var branchGroup = '';
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
-          title: const Text('Vardiya Devri Oluştur'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                initialValue: shiftType,
-                items: const [
-                  DropdownMenuItem(value: 'morning', child: Text('Sabah (07:30-15:30)')),
-                  DropdownMenuItem(value: 'evening', child: Text('Akşam (15:30-23:30)')),
-                  DropdownMenuItem(value: 'night', child: Text('Gece (23:30-07:30)')),
-                ],
-                onChanged: (v) => setS(() => shiftType = v ?? 'morning'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: noteCtrl,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Vardiya Devir Notu *',
-                  hintText: 'Önemli durumlar ve takip edilecek işler...',
+          title: const Text('Vardiya Devret & Bildir'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: shiftType,
+                  decoration: const InputDecoration(labelText: 'Vardiya'),
+                  items: const [
+                    DropdownMenuItem(value: 'morning', child: Text('Sabah (07:30-15:30)')),
+                    DropdownMenuItem(value: 'evening', child: Text('Akşam (15:30-23:30)')),
+                    DropdownMenuItem(value: 'night', child: Text('Gece (23:30-07:30)')),
+                  ],
+                  onChanged: (v) => setS(() => shiftType = v ?? 'morning'),
                 ),
-              ),
-            ],
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: branchGroup,
+                  decoration: const InputDecoration(labelText: 'Kime İletilsin?'),
+                  items: const [
+                    DropdownMenuItem(value: '', child: Text('Otomatik (Kendi Branşım)')),
+                    DropdownMenuItem(value: 'electrical', child: Text('Elektrik Ekibi')),
+                    DropdownMenuItem(value: 'mechanical', child: Text('Mekanik / İnşaat Ekibi')),
+                    DropdownMenuItem(value: 'all', child: Text('Tüm Teknik Ekip')),
+                  ],
+                  onChanged: (v) => setS(() => branchGroup = v ?? ''),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: completedCtrl,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: '1. Vardiyada Yapılan İşler',
+                    hintText: 'Tamamlanan arızalar, bakımlar...',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: pendingCtrl,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: '2. Devam Edilecek İşler',
+                    hintText: 'Sonraki vardiyanın takip edeceği işler...',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: notesCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: '3. Önemli Uyarı / Notlar (Opsiyonel)',
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('İptal')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Devret')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Devret & Bildir')),
           ],
         ),
       ),
     );
-    if (ok != true || noteCtrl.text.trim().isEmpty) return;
+    if (ok != true) return;
+    if (completedCtrl.text.trim().isEmpty &&
+        pendingCtrl.text.trim().isEmpty &&
+        notesCtrl.text.trim().isEmpty) {
+      if (mounted) {
+        showAppSnack(context, 'En az bir alan doldurulmalıdır.', error: true);
+      }
+      return;
+    }
     try {
       await Api.client.rpc(
         'rpc_create_shift_handover',
         params: {
           'p_shift_date': DateTime.now().toIso8601String().substring(0, 10),
           'p_shift_type': shiftType,
-          'p_summary_notes': noteCtrl.text.trim(),
+          'p_branch_group': branchGroup.isEmpty ? null : branchGroup,
+          'p_completed_work': completedCtrl.text.trim().isEmpty ? null : completedCtrl.text.trim(),
+          'p_pending_work': pendingCtrl.text.trim().isEmpty ? null : pendingCtrl.text.trim(),
+          'p_important_notes': notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
         },
       );
       if (mounted) {
-        showAppSnack(context, 'Vardiya devir kaydı oluşturuldu.');
+        showAppSnack(context, 'Vardiya notları sonraki vardiyadaki branş ekibine iletildi.');
         await _load();
       }
     } catch (e) {
@@ -388,32 +446,54 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
   }
 
   Future<void> _editHandover(Map<String, dynamic> row) async {
-    final noteCtrl = TextEditingController(text: row['summary_notes']?.toString() ?? '');
+    final completedCtrl = TextEditingController(
+      text: (row['completed_work'] ?? row['summary_notes'] ?? '').toString(),
+    );
+    final pendingCtrl = TextEditingController(
+      text: (row['pending_work'] ?? '').toString(),
+    );
+    final notesCtrl = TextEditingController(
+      text: (row['important_notes'] ?? '').toString(),
+    );
     var shiftType = row['shift_type']?.toString() ?? 'morning';
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
           title: const Text('Vardiya Devrini Düzenle'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                initialValue: shiftType,
-                items: const [
-                  DropdownMenuItem(value: 'morning', child: Text('Sabah (07:30-15:30)')),
-                  DropdownMenuItem(value: 'evening', child: Text('Akşam (15:30-23:30)')),
-                  DropdownMenuItem(value: 'night', child: Text('Gece (23:30-07:30)')),
-                ],
-                onChanged: (v) => setS(() => shiftType = v ?? 'morning'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: noteCtrl,
-                maxLines: 3,
-                decoration: const InputDecoration(labelText: 'Vardiya Devir Notu *'),
-              ),
-            ],
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: shiftType,
+                  items: const [
+                    DropdownMenuItem(value: 'morning', child: Text('Sabah (07:30-15:30)')),
+                    DropdownMenuItem(value: 'evening', child: Text('Akşam (15:30-23:30)')),
+                    DropdownMenuItem(value: 'night', child: Text('Gece (23:30-07:30)')),
+                  ],
+                  onChanged: (v) => setS(() => shiftType = v ?? 'morning'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: completedCtrl,
+                  maxLines: 3,
+                  decoration: const InputDecoration(labelText: '1. Yapılan İşler'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: pendingCtrl,
+                  maxLines: 3,
+                  decoration: const InputDecoration(labelText: '2. Devam Edilecek İşler'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: notesCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: '3. Önemli Notlar'),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('İptal')),
@@ -422,13 +502,23 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
         ),
       ),
     );
-    if (ok != true || noteCtrl.text.trim().isEmpty) return;
+    if (ok != true) return;
+    final summary = [
+      if (completedCtrl.text.trim().isNotEmpty) 'Yapılan İşler: ${completedCtrl.text.trim()}',
+      if (pendingCtrl.text.trim().isNotEmpty) 'Devam Edilecek İşler: ${pendingCtrl.text.trim()}',
+      if (notesCtrl.text.trim().isNotEmpty) 'Notlar: ${notesCtrl.text.trim()}',
+    ].join('\n');
+    if (summary.isEmpty) return;
+
     try {
       await Api.client
           .from('shift_handovers')
           .update({
             'shift_type': shiftType,
-            'summary_notes': noteCtrl.text.trim(),
+            'completed_work': completedCtrl.text.trim().isEmpty ? null : completedCtrl.text.trim(),
+            'pending_work': pendingCtrl.text.trim().isEmpty ? null : pendingCtrl.text.trim(),
+            'important_notes': notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+            'summary_notes': summary,
           })
           .eq('id', row['id'].toString());
       if (mounted) {
@@ -468,18 +558,6 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     }
   }
 
-  Future<void> _accept(String id) async {
-    try {
-      await Api.client.rpc('rpc_accept_shift_handover', params: {'p_handover_id': id});
-      if (mounted) {
-        showAppSnack(context, 'Vardiya teslim alındı.');
-        await _load();
-      }
-    } catch (e) {
-      if (mounted) showAppSnack(context, friendlyError(e), error: true);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final profile = ref.watch(authProvider).profile;
@@ -489,8 +567,8 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _createNew,
-        icon: const Icon(Icons.add),
-        label: const Text('Devir Aç'),
+        icon: const Icon(Icons.send_rounded),
+        label: const Text('Vardiya Devret'),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -498,13 +576,42 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
               onRefresh: _load,
               child: ListView.builder(
                 padding: const EdgeInsets.fromLTRB(12, 12, 12, 80),
-                itemCount: _rows.length,
-                itemBuilder: (_, i) {
-                  final r = _rows[i];
-                  final accepted = r['status'] == 'accepted';
+                itemCount: _rows.length + 1,
+                itemBuilder: (_, idx) {
+                  if (idx == 0) {
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      color: AppColors.primarySoft,
+                      child: ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.calendar_month_rounded, color: AppColors.primaryNavy),
+                        title: const Text(
+                          'Aylık Vardiya Listesini Görüntüle',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: AppColors.primaryNavy),
+                        ),
+                        subtitle: const Text(
+                          'Tüm ayın Sabah/Akşam/İzin ve Gece Nöbetçi çizelgesi',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded, color: AppColors.primaryNavy),
+                        onTap: () => context.push('/shifts/monthly'),
+                      ),
+                    );
+                  }
+                  final r = _rows[idx - 1];
                   final outName = (r['outgoing'] as Map?)?['full_name'] ?? '-';
-                  final inName = (r['incoming'] as Map?)?['full_name'];
                   final canEdit = isAdmin || (currentUserId != null && r['outgoing_user_id']?.toString() == currentUserId);
+                  final completed = r['completed_work']?.toString();
+                  final pending = r['pending_work']?.toString();
+                  final notes = r['important_notes']?.toString();
+                  final recipientsRaw = r['target_recipients'];
+                  final recipients = recipientsRaw is List
+                      ? recipientsRaw
+                          .map((e) => (e is Map ? e['full_name']?.toString() : null) ?? '')
+                          .where((s) => s.isNotEmpty)
+                          .toList()
+                      : <String>[];
+
                   return Card(
                     margin: const EdgeInsets.only(bottom: 8),
                     child: Padding(
@@ -513,45 +620,94 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Expanded(
                                 child: Text(
                                   '${r['shift_date']} · ${_shiftLabel(r['shift_type']?.toString())}',
                                   style: const TextStyle(
+                                    fontSize: 12.5,
                                     fontWeight: FontWeight.w800,
                                     color: AppColors.primaryNavy,
                                   ),
                                 ),
                               ),
-                              Chip(
-                                visualDensity: VisualDensity.compact,
-                                label: Text(
-                                  accepted ? 'Teslim Alındı' : 'Onay Bekliyor',
-                                  style: const TextStyle(fontSize: 10.5),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: AppColors.turquoiseSoft,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  _branchLabel(r['branch_group']?.toString()),
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.primaryNavy,
+                                  ),
                                 ),
                               ),
                             ],
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            r['summary_notes']?.toString() ?? '',
-                            style: const TextStyle(fontSize: 12.5),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Devreden: $outName${inName != null ? ' · Alan: $inName' : ''}',
+                            'Devreden: $outName',
                             style: const TextStyle(
                               fontSize: 11,
+                              fontWeight: FontWeight.w600,
                               color: AppColors.textSecondary,
                             ),
                           ),
-                          if (!accepted || canEdit || isAdmin) ...[
+                          if (recipients.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              'Bildirilen Sonraki Vardiya: ${recipients.join(', ')}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.accentTurquoise,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 8),
+                          if ((completed != null && completed.isNotEmpty) ||
+                              ((pending == null || pending.isEmpty) && (notes == null || notes.isEmpty)))
+                            Container(
+                              width: double.infinity,
+                              margin: const EdgeInsets.only(bottom: 6),
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFECFDF5),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                'Yapılan İşler:\n${completed?.isNotEmpty == true ? completed : (r['summary_notes'] ?? '')}',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          if (pending != null && pending.isNotEmpty)
+                            Container(
+                              width: double.infinity,
+                              margin: const EdgeInsets.only(bottom: 6),
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFFBEB),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                'Devam Edilecek İşler:\n$pending',
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          if (notes != null && notes.isNotEmpty)
+                            Text(
+                              'Not: $notes',
+                              style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                            ),
+                          if (canEdit || isAdmin) ...[
                             const SizedBox(height: 8),
                             Wrap(
                               spacing: 8,
                               runSpacing: 6,
-                              alignment: WrapAlignment.end,
                               children: [
                                 if (canEdit)
                                   OutlinedButton.icon(
@@ -561,17 +717,10 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
                                   ),
                                 if (isAdmin)
                                   OutlinedButton.icon(
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: Colors.red,
-                                    ),
+                                    style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
                                     onPressed: () => _deleteHandover(r['id'].toString()),
                                     icon: const Icon(Icons.delete_outline, size: 15),
                                     label: const Text('Sil', style: TextStyle(fontSize: 12)),
-                                  ),
-                                if (!accepted)
-                                  FilledButton(
-                                    onPressed: () => _accept(r['id'].toString()),
-                                    child: const Text('Teslim Al'),
                                   ),
                               ],
                             ),
