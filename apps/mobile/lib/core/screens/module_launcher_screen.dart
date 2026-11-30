@@ -10,6 +10,7 @@ import '../theme/app_theme.dart';
 import '../update/app_update_service.dart';
 import '../widgets/modern_shell_widgets.dart';
 import '../widgets/on_shift_staff_card.dart';
+import '../widgets/osmangazi_weather_card.dart';
 
 /// Platform Ana Ekranı (Tasarım B – Lacivert & Turkuaz):
 /// En üstte İsim Soy İsim + Ünvan, ortada kompakt modül kartları, altta yüzen bar.
@@ -63,11 +64,13 @@ class _ModuleLauncherScreenState extends ConsumerState<ModuleLauncherScreen> {
           onRefresh: () async {
             ref.invalidate(systemModulesProvider);
             ref.invalidate(todayShiftsProvider);
+            ref.invalidate(osmangaziWeatherProvider);
             await ref.read(authProvider.notifier).loadProfile(profile.id);
           },
           child: ListView(
             padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
             children: [
+              const OsmangaziWeatherCard(),
               const Padding(
                 padding: EdgeInsets.only(left: 4, bottom: 6),
                 child: Text(

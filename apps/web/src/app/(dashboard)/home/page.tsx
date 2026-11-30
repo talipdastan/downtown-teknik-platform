@@ -18,6 +18,7 @@ import {
   canAccessDashboardPath,
   getVisibleWebModules,
 } from '@/core/moduleRegistry';
+import OsmangaziWeatherCard from '@/components/OsmangaziWeatherCard';
 
 function getModuleVisual(key: string) {
   switch (key) {
@@ -86,6 +87,7 @@ export default function HomePage() {
 
   return (
     <div className="space-y-6">
+      <OsmangaziWeatherCard />
       <div>
         <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
           PLATFORM MODÜLLERİ
