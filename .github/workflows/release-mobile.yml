@@ -139,6 +139,7 @@ jobs:
             apps/mobile/dist/downtown-teknik-arm64-v8a.apk
             apps/mobile/dist/downtown-teknik-armeabi-v7a.apk
             apps/mobile/dist/downtown-teknik.apk
+            apps/web/public/download/version.json
 
       - name: Cleanup keystore files
         if: always()

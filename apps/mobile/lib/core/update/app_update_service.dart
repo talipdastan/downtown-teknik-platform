@@ -107,8 +107,10 @@ class AppUpdateService {
   }
 
   /// 1) Bulut Güncelleme Kanalı (4.5G / Mobil Veri / Her Yerden Erişilebilir)
+  /// Yalnızca GitHub Release (APK'lar imzalanıp yayınlandıktan sonra) güncellenen
+  /// atomik manifesti okur; böylece derleme bitmeden erken güncelleme döngüsü oluşmaz.
   static const String githubVersionJsonUrl =
-      'https://raw.githubusercontent.com/talipdastan/downtown-teknik-platform/main/apps/web/public/download/version.json';
+      'https://github.com/talipdastan/downtown-teknik-platform/releases/latest/download/version.json';
   static const String githubReleaseApkUrl =
       'https://github.com/talipdastan/downtown-teknik-platform/releases/latest/download/downtown-teknik.apk';
 
