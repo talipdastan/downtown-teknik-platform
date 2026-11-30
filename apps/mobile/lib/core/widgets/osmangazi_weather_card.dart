@@ -233,11 +233,11 @@ class OsmangaziWeatherCard extends ConsumerWidget {
                 if (hasAlert) ...[
                   const SizedBox(height: 8),
                   if (w.hasFrostWarning)
-                    _WeatherAlertBanner(
+                    const _WeatherAlertBanner(
                       icon: Icons.ac_unit_rounded,
-                      bg: const Color(0xFFE0F2FE),
-                      border: const Color(0xFF7DD3FC),
-                      fg: const Color(0xFF0C4A6E),
+                      bg: Color(0xFFE0F2FE),
+                      border: Color(0xFF7DD3FC),
+                      fg: Color(0xFF0C4A6E),
                       text:
                           'DON UYARISI (+4°C Altı): Dış hat boruları, chiller ve açık alan tesisatlarını kontrol edin.',
                     ),
