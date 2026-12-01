@@ -7,7 +7,7 @@ export async function GET() {
     {
       status: 'ok',
       service: 'downtown-teknik-web',
-      version: '1.3.12',
+      version: '1.3.13',
       timestamp: new Date().toISOString(),
     },
     {

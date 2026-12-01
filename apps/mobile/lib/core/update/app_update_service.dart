@@ -70,11 +70,11 @@ class AppUpdateService {
 
   static const String currentVersion = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '1.3.12',
+    defaultValue: '1.3.13',
   );
   static const int currentBuildNumber = int.fromEnvironment(
     'APP_BUILD_NUMBER',
-    defaultValue: 20,
+    defaultValue: 21,
   );
 
   static ({String version, int buildNumber})? _cachedInstalledVersion;

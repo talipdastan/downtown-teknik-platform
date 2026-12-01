@@ -1,7 +1,7 @@
 {
-  "version": "1.3.12",
-  "buildNumber": 20,
-  "releaseDate": "2026-11-30T11:27:00+03:00",
+  "version": "1.3.13",
+  "buildNumber": 21,
+  "releaseDate": "2026-12-01T16:46:00+03:00",
   "apkUrl": "https://github.com/talipdastan/downtown-teknik-platform/releases/latest/download/downtown-teknik.apk",
   "apkUrls": {
     "arm64-v8a": "https://github.com/talipdastan/downtown-teknik-platform/releases/latest/download/downtown-teknik-arm64-v8a.apk",
@@ -10,6 +10,9 @@
   },
   "mandatory": false,
   "releaseNotes": [
-    "Ana ekrana Bursa / Osmangazi anlık hava durumu kartı eklendi (+4°C altı don uyarısı, sağanak yağış ve kuvvetli rüzgar alarmları)."
+    "Yeni ferah tam ekran Vardiya Devret & Düzenle formu (adım çubuğu, otomatik vardiya seçimi, kırpılmayan alanlar).",
+    "Vardiya devirlerinde Okudum / Sonraki Vardiya Okudu takibi ve aktif vardiya kilidi.",
+    "Elektrik / Mekanik sayaç & veri izolasyonu ve Personel Yetkiler ekranında kapsam seçimi.",
+    "Atomik güncelleme manifesti ile erken güncelleme bildirimi sorunu tamamen giderildi."
   ]
 }
