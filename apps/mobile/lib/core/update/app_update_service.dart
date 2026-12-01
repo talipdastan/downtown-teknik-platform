@@ -70,18 +70,19 @@ class AppUpdateService {
 
   static const String currentVersion = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '1.3.13',
+    defaultValue: '1.3.14',
   );
   static const int currentBuildNumber = int.fromEnvironment(
     'APP_BUILD_NUMBER',
-    defaultValue: 21,
+    defaultValue: 22,
   );
 
   static ({String version, int buildNumber})? _cachedInstalledVersion;
 
   /// Cihazda gerçekten kurulu olan Android sürüm bilgisini (`PackageInfo`) okur.
   /// Böylece `--dart-define` unutulsa bile sonsuz güncelleme döngüsü yaşanmaz.
-  static Future<({String version, int buildNumber})> getInstalledVersion() async {
+  static Future<({String version, int buildNumber})>
+      getInstalledVersion() async {
     if (_cachedInstalledVersion != null) return _cachedInstalledVersion!;
     if (!kIsWeb) {
       try {
@@ -347,7 +348,8 @@ class AppUpdateService {
   static Future<String?> detectPreferredAbi() async {
     if (kIsWeb) return null;
     try {
-      final abis = await _channel.invokeMethod<List<dynamic>>('getSupportedAbis');
+      final abis =
+          await _channel.invokeMethod<List<dynamic>>('getSupportedAbis');
       if (abis == null || abis.isEmpty) return null;
       final normalized = abis.map((e) => e.toString().trim()).toList();
       if (normalized.contains('arm64-v8a')) return 'arm64-v8a';
@@ -497,8 +499,7 @@ class _InAppUpdateDialogState extends State<_InAppUpdateDialog> {
   }
 
   Future<File?> _tryDownloadFrom(String url) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 6);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
       final req = await client.getUrl(Uri.parse(url));
       final res = await req.close();
@@ -643,7 +644,8 @@ class _InAppUpdateDialogState extends State<_InAppUpdateDialog> {
           ),
           onPressed: _downloading ? null : _startInAppUpdate,
           icon: const Icon(Icons.system_update_alt_rounded, size: 17),
-          label: Text(_downloading ? 'Güncelleniyor...' : 'Uygulama İçinde Güncelle'),
+          label: Text(
+              _downloading ? 'Güncelleniyor...' : 'Uygulama İçinde Güncelle'),
         ),
       ],
     );

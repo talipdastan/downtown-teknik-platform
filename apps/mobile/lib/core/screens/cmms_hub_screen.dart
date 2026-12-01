@@ -7,6 +7,7 @@ import '../network/api_client.dart';
 import '../theme/app_theme.dart';
 import '../utils/error_utils.dart';
 import '../widgets/common_widgets.dart';
+import 'material_request_form_screen.dart';
 import 'shift_handover_form_screen.dart';
 
 /// Mobil Kurumsal CMMS Merkezi (Faz 3):
@@ -320,20 +321,112 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     _load();
   }
 
+  String _myBranchGroup = 'all';
+  List<Map<String, dynamic>> _mySchedules = [];
+  final TextEditingController _searchCtrl = TextEditingController();
+  DateTime? _selectedDate;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  String _isoDate(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  bool _isWithinOneHourAfterShiftEnd(String shiftDate, String shiftType) {
+    final parts = shiftDate.split('-');
+    if (parts.length != 3) return false;
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return false;
+
+    final now = DateTime.now();
+    DateTime deadline;
+    if (shiftType == 'morning') {
+      deadline = DateTime(y, m, d, 16, 30);
+    } else if (shiftType == 'evening') {
+      deadline = DateTime(y, m, d).add(const Duration(days: 1, minutes: 30));
+    } else {
+      final todayIso = _isoDate(now);
+      if (todayIso == shiftDate && now.hour >= 23) {
+        deadline = DateTime(y, m, d).add(const Duration(days: 1, hours: 8, minutes: 30));
+      } else {
+        deadline = DateTime(y, m, d, 8, 30);
+      }
+    }
+    return !now.isAfter(deadline);
+  }
+
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final data = await Api.client
+      final profile = ref.read(authProvider).profile;
+      final q = _searchCtrl.text.trim();
+
+      var query = Api.client
           .from('shift_handovers')
-          .select('id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, status, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), shift_handover_reads(user_id, read_at)')
+          .select('id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, status, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), shift_handover_reads(user_id, read_at)');
+
+      if (q.length >= 2) {
+        final esc = q.replaceAll(RegExp(r'[%_,()]'), ' ').trim();
+        query = query.or(
+          'completed_work.ilike.%$esc%,pending_work.ilike.%$esc%,important_notes.ilike.%$esc%,summary_notes.ilike.%$esc%',
+        );
+      } else if (_selectedDate != null) {
+        query = query.eq('shift_date', _isoDate(_selectedDate!));
+      } else {
+        final weekAgo = DateTime.now().subtract(const Duration(days: 6));
+        query = query.gte('shift_date', _isoDate(weekAgo));
+      }
+
+      final data = await query
           .order('shift_date', ascending: false)
           .order('handed_over_at', ascending: false)
-          .limit(30);
+          .limit(60);
+
+      String branch = 'all';
+      List<Map<String, dynamic>> scheds = [];
+      if (profile != null) {
+        final staff = await Api.client
+            .from('shift_staff')
+            .select('id, branch_group')
+            .eq('profile_id', profile.id)
+            .eq('is_active', true)
+            .maybeSingle();
+        if (staff != null) {
+          branch = (staff['branch_group']?.toString() ?? 'all');
+          final twoDaysAgo = _isoDate(DateTime.now().subtract(const Duration(days: 2)));
+          final scData = await Api.client
+              .from('shift_schedules')
+              .select('shift_date, shift_code, is_night_on_call')
+              .eq('staff_id', staff['id'])
+              .gte('shift_date', twoDaysAgo);
+          scheds = (scData as List)
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+        } else {
+          final dept = (profile.departmentName ?? '').toLowerCase();
+          if (dept.contains('elektrik')) {
+            branch = 'electrical';
+          } else if (dept.contains('mekanik') ||
+              dept.contains('havuz') ||
+              dept.contains('inşaat') ||
+              dept.contains('insaat')) {
+            branch = 'mechanical';
+          }
+        }
+      }
+
       if (mounted) {
         setState(() {
           _rows = (data as List)
               .map((e) => Map<String, dynamic>.from(e as Map))
               .toList();
+          _myBranchGroup = branch;
+          _mySchedules = scheds;
         });
       }
     } catch (e) {
@@ -500,28 +593,137 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
                 itemCount: _rows.length + 1,
                 itemBuilder: (_, idx) {
                   if (idx == 0) {
-                    return Card(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      color: AppColors.primarySoft,
-                      child: ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.calendar_month_rounded, color: AppColors.primaryNavy),
-                        title: const Text(
-                          'Aylık Vardiya Listesini Görüntüle',
-                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: AppColors.primaryNavy),
+                    return Column(
+                      children: [
+                        Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          color: AppColors.primarySoft,
+                          child: ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.calendar_month_rounded, color: AppColors.primaryNavy),
+                            title: const Text(
+                              'Aylık Vardiya Listesini Görüntüle',
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: AppColors.primaryNavy),
+                            ),
+                            subtitle: const Text(
+                              'Tüm ayın Sabah/Akşam/İzin ve Gece Nöbetçi çizelgesi',
+                              style: TextStyle(fontSize: 11),
+                            ),
+                            trailing: const Icon(Icons.chevron_right_rounded, color: AppColors.primaryNavy),
+                            onTap: () => context.push('/shifts/monthly'),
+                          ),
                         ),
-                        subtitle: const Text(
-                          'Tüm ayın Sabah/Akşam/İzin ve Gece Nöbetçi çizelgesi',
-                          style: TextStyle(fontSize: 11),
+                        // 1 Haftalık / Tarih Seç + Geçmiş İş Arama Çubuğu
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Column(
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _searchCtrl,
+                                      textInputAction: TextInputAction.search,
+                                      onSubmitted: (_) => _load(),
+                                      decoration: InputDecoration(
+                                        hintText: 'Geçmiş işlerde ara (pompa, pano, arıza...)',
+                                        hintStyle: const TextStyle(fontSize: 12.5),
+                                        prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                                        suffixIcon: _searchCtrl.text.isNotEmpty
+                                            ? IconButton(
+                                                icon: const Icon(Icons.close_rounded, size: 18),
+                                                onPressed: () {
+                                                  _searchCtrl.clear();
+                                                  _load();
+                                                },
+                                              )
+                                            : null,
+                                        isDense: true,
+                                        filled: true,
+                                        fillColor: Colors.white,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(12),
+                                          borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                    ),
+                                    onPressed: () async {
+                                      final picked = await showDatePicker(
+                                        context: context,
+                                        initialDate: _selectedDate ?? DateTime.now(),
+                                        firstDate: DateTime(2025),
+                                        lastDate: DateTime.now().add(const Duration(days: 30)),
+                                      );
+                                      if (picked != null) {
+                                        setState(() => _selectedDate = picked);
+                                        await _load();
+                                      }
+                                    },
+                                    icon: const Icon(Icons.date_range_rounded, size: 17),
+                                    label: Text(
+                                      _selectedDate != null
+                                          ? '${_selectedDate!.day.toString().padLeft(2, '0')}.${_selectedDate!.month.toString().padLeft(2, '0')}'
+                                          : 'Tarih',
+                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                  if (_selectedDate != null) ...[
+                                    const SizedBox(width: 4),
+                                    IconButton(
+                                      tooltip: 'Son 7 Güne Dön',
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.restart_alt_rounded, size: 20),
+                                      onPressed: () {
+                                        setState(() => _selectedDate = null);
+                                        _load();
+                                      },
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
-                        trailing: const Icon(Icons.chevron_right_rounded, color: AppColors.primaryNavy),
-                        onTap: () => context.push('/shifts/monthly'),
-                      ),
+                      ],
                     );
                   }
                   final r = _rows[idx - 1];
                   final outName = (r['outgoing'] as Map?)?['full_name'] ?? '-';
-                  final canEdit = isAdmin || (currentUserId != null && r['outgoing_user_id']?.toString() == currentUserId);
+                  final handoverDate = r['shift_date']?.toString() ?? '';
+                  final handoverType = r['shift_type']?.toString() ?? 'morning';
+                  final handoverBranch = r['branch_group']?.toString() ?? 'all';
+                  final isManager = isAdmin || profile?.role == 'technical_manager';
+                  final withinEditWindow =
+                      _isWithinOneHourAfterShiftEnd(handoverDate, handoverType);
+                  final isSameShiftColleague =
+                      (handoverBranch == 'all' || _myBranchGroup == handoverBranch) &&
+                          _mySchedules.any((sc) {
+                            final scDate = sc['shift_date']?.toString() ?? '';
+                            final scCode = sc['shift_code']?.toString() ?? '';
+                            final isNight = sc['is_night_on_call'] == true;
+                            if (handoverType == 'morning') {
+                              return scDate == handoverDate && scCode == 'S';
+                            }
+                            if (handoverType == 'evening') {
+                              return scDate == handoverDate && scCode == 'A';
+                            }
+                            return isNight;
+                          });
+                  final canEdit = isManager ||
+                      (withinEditWindow &&
+                          ((currentUserId != null &&
+                                  r['outgoing_user_id']?.toString() == currentUserId) ||
+                              isSameShiftColleague));
                   final completed = r['completed_work']?.toString();
                   final pending = r['pending_work']?.toString();
                   final notes = r['important_notes']?.toString();
@@ -548,9 +750,14 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
                       targetIds.where((id) => readUserIds.contains(id)).length;
                   final allTargetRead =
                       targetIds.isNotEmpty && readTargetCount >= targetIds.length;
+                  final isExplicitTarget =
+                      currentUserId != null && targetIds.contains(currentUserId);
+                  final isSameBranchForRead = handoverBranch == 'all' ||
+                      (_myBranchGroup != 'all' && _myBranchGroup == handoverBranch);
                   final canMarkRead = currentUserId != null &&
                       r['outgoing_user_id']?.toString() != currentUserId &&
-                      !readUserIds.contains(currentUserId);
+                      !readUserIds.contains(currentUserId) &&
+                      (isExplicitTarget || isSameBranchForRead);
 
                   return Card(
                     margin: const EdgeInsets.only(bottom: 8),
@@ -719,15 +926,17 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
   }
 }
 
-class _InventoryQuickTab extends StatefulWidget {
+class _InventoryQuickTab extends ConsumerStatefulWidget {
   const _InventoryQuickTab();
 
   @override
-  State<_InventoryQuickTab> createState() => _InventoryQuickTabState();
+  ConsumerState<_InventoryQuickTab> createState() => _InventoryQuickTabState();
 }
 
-class _InventoryQuickTabState extends State<_InventoryQuickTab> {
+class _InventoryQuickTabState extends ConsumerState<_InventoryQuickTab> {
+  String _subTab = 'requests'; // 'requests' | 'stock'
   List<Map<String, dynamic>> _items = [];
+  List<Map<String, dynamic>> _requests = [];
   bool _loading = true;
 
   @override
@@ -739,14 +948,24 @@ class _InventoryQuickTabState extends State<_InventoryQuickTab> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final data = await Api.client
-          .from('inventory_items')
-          .select('id, code, name, unit, current_stock, min_stock, shelf_location')
-          .eq('is_active', true)
-          .order('name');
+      final results = await Future.wait([
+        Api.client
+            .from('inventory_items')
+            .select('id, code, name, unit, current_stock, min_stock, shelf_location')
+            .eq('is_active', true)
+            .order('name'),
+        Api.client
+            .from('material_requests')
+            .select('id, request_number, item_name, category, quantity, unit, urgency, reason, status, created_at, requester:profiles!material_requests_requested_by_fkey(full_name)')
+            .order('created_at', ascending: false)
+            .limit(80),
+      ]);
       if (mounted) {
         setState(() {
-          _items = (data as List)
+          _items = (results[0] as List)
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          _requests = (results[1] as List)
               .map((e) => Map<String, dynamic>.from(e as Map))
               .toList();
         });
@@ -758,57 +977,307 @@ class _InventoryQuickTabState extends State<_InventoryQuickTab> {
     }
   }
 
+  Future<void> _createMaterialRequest() async {
+    final uid = ref.read(authProvider).profile?.id;
+    if (uid == null) return;
+    final res = await Navigator.of(context).push<
+        ({
+          List<MaterialRequestDraftItem> items,
+          String category,
+          String urgency,
+        })>(
+      MaterialPageRoute(builder: (_) => const MaterialRequestFormScreen()),
+    );
+    if (res == null || res.items.isEmpty) return;
+
+    try {
+      final rows = res.items
+          .map((item) => {
+                'item_name': item.itemName,
+                'category': res.category,
+                'quantity': item.quantity,
+                'unit': item.unit,
+                'urgency': res.urgency,
+                'reason': item.reason.isEmpty ? null : item.reason,
+                'requested_by': uid,
+              })
+          .toList();
+      await Api.client.from('material_requests').insert(rows);
+      if (mounted) {
+        showAppSnack(
+          context,
+          rows.length > 1
+              ? '${rows.length} malzeme talebi oluşturuldu ve yöneticilere bildirildi.'
+              : 'Malzeme talebi oluşturuldu ve yöneticilere bildirildi.',
+        );
+        setState(() => _subTab = 'requests');
+        await _load();
+      }
+    } catch (e) {
+      if (mounted) showAppSnack(context, friendlyError(e), error: true);
+    }
+  }
+
+  Future<void> _updateRequestStatus(String id, String nextStatus) async {
+    final uid = ref.read(authProvider).profile?.id;
+    try {
+      await Api.client
+          .from('material_requests')
+          .update({'status': nextStatus, 'reviewed_by': uid})
+          .eq('id', id);
+      if (mounted) {
+        showAppSnack(context, 'Talep durumu güncellendi.');
+        await _load();
+      }
+    } catch (e) {
+      if (mounted) showAppSnack(context, friendlyError(e), error: true);
+    }
+  }
+
+  (String, Color, Color) _statusBadge(String? s) {
+    switch (s) {
+      case 'approved':
+        return ('Onaylandı', const Color(0xFFE0F2FE), const Color(0xFF0369A1));
+      case 'ordered':
+        return ('Sipariş Verildi', const Color(0xFFEDE9FE), const Color(0xFF6D28D9));
+      case 'received':
+        return ('Teslim Alındı', const Color(0xFFD1FAE5), const Color(0xFF065F46));
+      case 'rejected':
+        return ('Reddedildi', const Color(0xFFFEE2E2), const Color(0xFFB91C1C));
+      default:
+        return ('Bekliyor', const Color(0xFFFEF3C7), const Color(0xFFB45309));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
-    if (_items.isEmpty) {
-      return const Center(
-        child: Text(
-          'Depoda henüz tanımlı malzeme yok.',
-          style: TextStyle(color: AppColors.textSecondary),
-        ),
-      );
-    }
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView.builder(
-        padding: const EdgeInsets.all(12),
-        itemCount: _items.length,
-        itemBuilder: (_, i) {
-          final it = _items[i];
-          final cur = (it['current_stock'] as num?)?.toDouble() ?? 0;
-          final min = (it['min_stock'] as num?)?.toDouble() ?? 0;
-          final isCrit = cur <= min;
-          return Card(
-            margin: const EdgeInsets.only(bottom: 6),
-            child: ListTile(
-              dense: true,
-              title: Text(
-                '${it['code']} · ${it['name']}',
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-              ),
-              subtitle: Text(
-                'Raf: ${it['shelf_location'] ?? '-'} · Min: $min ${it['unit']}',
-                style: const TextStyle(fontSize: 11),
-              ),
-              trailing: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: isCrit ? const Color(0xFFFEE2E2) : const Color(0xFFD1FAE5),
-                  borderRadius: BorderRadius.circular(12),
+    final profile = ref.watch(authProvider).profile;
+    final canApprove = profile?.isManagement == true;
+
+    return Scaffold(
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _createMaterialRequest,
+        backgroundColor: const Color(0xFF0E9F6E),
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add_shopping_cart_rounded),
+        label: const Text('Malzeme Talep Et'),
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: SegmentedButton<String>(
+              segments: [
+                ButtonSegment(
+                  value: 'requests',
+                  icon: const Icon(Icons.shopping_cart_outlined, size: 17),
+                  label: Text('Talepler (${_requests.length})'),
                 ),
-                child: Text(
-                  '$cur ${it['unit']}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800,
-                    color: isCrit ? const Color(0xFFB91C1C) : const Color(0xFF065F46),
-                  ),
+                ButtonSegment(
+                  value: 'stock',
+                  icon: const Icon(Icons.inventory_2_outlined, size: 17),
+                  label: Text('Stok (${_items.length})'),
                 ),
-              ),
+              ],
+              selected: {_subTab},
+              onSelectionChanged: (s) => setState(() => _subTab = s.first),
             ),
-          );
-        },
+          ),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : RefreshIndicator(
+                    onRefresh: _load,
+                    child: _subTab == 'requests'
+                        ? _requests.isEmpty
+                            ? ListView(
+                                children: const [
+                                  SizedBox(height: 80),
+                                  Center(
+                                    child: Text(
+                                      'Henüz malzeme talebi bulunmuyor.',
+                                      style: TextStyle(color: AppColors.textSecondary),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : ListView.builder(
+                                padding: const EdgeInsets.fromLTRB(12, 6, 12, 84),
+                                itemCount: _requests.length,
+                                itemBuilder: (_, i) {
+                                  final req = _requests[i];
+                                  final badge = _statusBadge(req['status']?.toString());
+                                  final qty = (req['quantity'] as num?)?.toInt() ?? 1;
+                                  final unit = req['unit']?.toString() ?? 'Adet';
+                                  final requester =
+                                      (req['requester'] as Map?)?['full_name']?.toString() ?? '-';
+                                  final status = req['status']?.toString() ?? 'pending';
+                                  final isUrgent = req['urgency']?.toString() == 'urgent';
+                                  return Card(
+                                    margin: const EdgeInsets.only(bottom: 8),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(12),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  '${req['item_name']}',
+                                                  style: const TextStyle(
+                                                    fontSize: 13.5,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: AppColors.primaryNavy,
+                                                  ),
+                                                ),
+                                              ),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 8,
+                                                  vertical: 3,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: badge.$2,
+                                                  borderRadius: BorderRadius.circular(999),
+                                                ),
+                                                child: Text(
+                                                  badge.$1,
+                                                  style: TextStyle(
+                                                    fontSize: 10.5,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: badge.$3,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            '$qty $unit · ${req['request_number'] ?? ''} · Talep: $requester${isUrgent ? ' · ACİL' : ''}',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: isUrgent
+                                                  ? AppColors.priorityUrgent
+                                                  : AppColors.textSecondary,
+                                            ),
+                                          ),
+                                          if (req['reason'] != null &&
+                                              req['reason'].toString().trim().isNotEmpty) ...[
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              'Kullanım Yeri: ${req['reason']}',
+                                              style: const TextStyle(
+                                                fontSize: 11.5,
+                                                color: AppColors.textPrimary,
+                                              ),
+                                            ),
+                                          ],
+                                          if (canApprove &&
+                                              (status == 'pending' ||
+                                                  status == 'approved' ||
+                                                  status == 'ordered')) ...[
+                                            const SizedBox(height: 8),
+                                            Wrap(
+                                              spacing: 8,
+                                              children: [
+                                                if (status == 'pending')
+                                                  OutlinedButton(
+                                                    onPressed: () => _updateRequestStatus(
+                                                      req['id'].toString(),
+                                                      'approved',
+                                                    ),
+                                                    child: const Text('Onayla',
+                                                        style: TextStyle(fontSize: 12)),
+                                                  ),
+                                                if (status == 'pending' || status == 'approved')
+                                                  OutlinedButton(
+                                                    onPressed: () => _updateRequestStatus(
+                                                      req['id'].toString(),
+                                                      'ordered',
+                                                    ),
+                                                    child: const Text('Sipariş Verildi',
+                                                        style: TextStyle(fontSize: 12)),
+                                                  ),
+                                                if (status == 'ordered')
+                                                  FilledButton(
+                                                    onPressed: () => _updateRequestStatus(
+                                                      req['id'].toString(),
+                                                      'received',
+                                                    ),
+                                                    child: const Text('Teslim Alındı',
+                                                        style: TextStyle(fontSize: 12)),
+                                                  ),
+                                              ],
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                },
+                              )
+                        : _items.isEmpty
+                            ? ListView(
+                                children: const [
+                                  SizedBox(height: 80),
+                                  Center(
+                                    child: Text(
+                                      'Depoda henüz tanımlı malzeme yok.',
+                                      style: TextStyle(color: AppColors.textSecondary),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : ListView.builder(
+                                padding: const EdgeInsets.fromLTRB(12, 6, 12, 84),
+                                itemCount: _items.length,
+                                itemBuilder: (_, i) {
+                                  final it = _items[i];
+                                  final cur = (it['current_stock'] as num?)?.toDouble() ?? 0;
+                                  final min = (it['min_stock'] as num?)?.toDouble() ?? 0;
+                                  final isCrit = cur <= min;
+                                  return Card(
+                                    margin: const EdgeInsets.only(bottom: 6),
+                                    child: ListTile(
+                                      dense: true,
+                                      title: Text(
+                                        '${it['code']} · ${it['name']}',
+                                        style: const TextStyle(
+                                            fontSize: 13, fontWeight: FontWeight.w700),
+                                      ),
+                                      subtitle: Text(
+                                        'Raf: ${it['shelf_location'] ?? '-'} · Min: $min ${it['unit']}',
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                      trailing: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: isCrit
+                                              ? const Color(0xFFFEE2E2)
+                                              : const Color(0xFFD1FAE5),
+                                          borderRadius: BorderRadius.circular(12),
+                                        ),
+                                        child: Text(
+                                          '$cur ${it['unit']}',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w800,
+                                            color: isCrit
+                                                ? const Color(0xFFB91C1C)
+                                                : const Color(0xFF065F46),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                  ),
+          ),
+        ],
       ),
     );
   }

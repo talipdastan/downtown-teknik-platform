@@ -83,6 +83,33 @@ function getPastDateIso(daysAgo: number): string {
   return toLocalIsoDate(d);
 }
 
+function isWithinOneHourAfterShiftEnd(
+  shiftDate: string,
+  shiftType: 'morning' | 'evening' | 'night'
+): boolean {
+  const [y, m, d] = shiftDate.split('-').map(Number);
+  if (!y || !m || !d) return false;
+  const now = new Date();
+  let deadline: Date;
+  if (shiftType === 'morning') {
+    deadline = new Date(`${shiftDate}T16:30:00+03:00`);
+  } else if (shiftType === 'evening') {
+    const next = new Date(Date.UTC(y, m - 1, d + 1));
+    const nextIso = next.toISOString().slice(0, 10);
+    deadline = new Date(`${nextIso}T00:30:00+03:00`);
+  } else {
+    const todayIso = toLocalIsoDate(now);
+    if (todayIso === shiftDate && now.getHours() >= 23) {
+      const next = new Date(Date.UTC(y, m - 1, d + 1));
+      const nextIso = next.toISOString().slice(0, 10);
+      deadline = new Date(`${nextIso}T08:30:00+03:00`);
+    } else {
+      deadline = new Date(`${shiftDate}T08:30:00+03:00`);
+    }
+  }
+  return now.getTime() <= deadline.getTime();
+}
+
 export default function ShiftHandoversPage() {
   const { profile } = useDashboardAuth();
   const queryClient = useQueryClient();
@@ -191,6 +218,41 @@ export default function ShiftHandoversPage() {
   });
 
   const canSubmitHandover = canOverrideShift || (myShiftGuard?.allowed ?? true);
+
+  // Kullanıcının kendi branşı ve son 2 günlük vardiya çizelgesi (aynı vardiya arkadaşı düzenleme & branş okundu kontrolü için)
+  const { data: myStaffContext } = useQuery({
+    queryKey: ['cmms', 'my-staff-context', profile?.id],
+    enabled: Boolean(profile?.id),
+    staleTime: 60 * 1000,
+    queryFn: async () => {
+      const supabase = createClient();
+      const { data: staff } = await supabase
+        .from('shift_staff')
+        .select('id, branch_group')
+        .eq('profile_id', profile!.id)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (!staff) {
+        return {
+          branchGroup: 'all' as string,
+          schedules: [] as { shift_date: string; shift_code: string; is_night_on_call: boolean }[],
+        };
+      }
+
+      const { data: scheds } = await supabase
+        .from('shift_schedules')
+        .select('shift_date, shift_code, is_night_on_call')
+        .eq('staff_id', staff.id)
+        .gte('shift_date', getPastDateIso(2));
+
+      return {
+        branchGroup: (staff.branch_group as string) || 'all',
+        schedules:
+          (scheds as { shift_date: string; shift_code: string; is_night_on_call: boolean }[]) ?? [],
+      };
+    },
+  });
 
   const { data: rows = [], isLoading: loading } = useQuery({
     queryKey: ['cmms', 'shifts', rangeMode, filterDate, trimmedSearch],
@@ -628,8 +690,42 @@ export default function ShiftHandoversPage() {
                 const allTargetRead = totalTargetCount > 0 && readTargetCount >= totalTargetCount;
                 const anyRead = reads.length > 0;
                 const alreadyReadByMe = Boolean(profile?.id && readMap.has(profile.id));
+                const myBranch = myStaffContext?.branchGroup ?? 'all';
+                const handoverBranch = r.branch_group ?? 'all';
+                const isExplicitTarget = Boolean(
+                  profile?.id && targetWithId.some((rec) => rec.profile_id === profile.id)
+                );
+                const isSameBranchForRead =
+                  handoverBranch === 'all' ||
+                  (myBranch !== 'all' && myBranch === handoverBranch);
                 const canMarkRead = Boolean(
-                  profile?.id && profile.id !== r.outgoing_user_id && !alreadyReadByMe
+                  profile?.id &&
+                    profile.id !== r.outgoing_user_id &&
+                    !alreadyReadByMe &&
+                    (isExplicitTarget || isSameBranchForRead)
+                );
+
+                const withinEditWindow = isWithinOneHourAfterShiftEnd(r.shift_date, r.shift_type);
+                const isSameShiftColleague = Boolean(
+                  myStaffContext &&
+                    (handoverBranch === 'all' || myBranch === handoverBranch) &&
+                    myStaffContext.schedules.some((sc) => {
+                      if (r.shift_type === 'morning') {
+                        return sc.shift_date === r.shift_date && sc.shift_code === 'S';
+                      }
+                      if (r.shift_type === 'evening') {
+                        return sc.shift_date === r.shift_date && sc.shift_code === 'A';
+                      }
+                      return (
+                        sc.is_night_on_call &&
+                        (sc.shift_date === r.shift_date || sc.shift_date === getPastDateIso(1))
+                      );
+                    })
+                );
+                const canEditRow = Boolean(
+                  canOverrideShift ||
+                    (withinEditWindow &&
+                      (profile?.id === r.outgoing_user_id || isSameShiftColleague))
                 );
 
                 return (
@@ -700,7 +796,7 @@ export default function ShiftHandoversPage() {
                             Okudum
                           </button>
                         )}
-                        {(isAdmin || profile?.id === r.outgoing_user_id) && (
+                        {canEditRow && (
                           <button
                             type="button"
                             onClick={() => startEdit(r)}
