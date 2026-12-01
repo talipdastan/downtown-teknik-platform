@@ -317,21 +317,27 @@ export default function DashboardLayout({
   };
 
   const sidebarContent = (
-    <div className="flex h-full flex-col border-r border-slate-200 bg-white">
-      {/* Marka Başlığı */}
-      <div className="flex h-16 items-center gap-3 border-b border-slate-200 px-4">
-        <img
-          src="/downtown-teknik-icon.png"
-          alt="Downtown Teknik"
-          className="h-10 w-10 shrink-0 rounded-xl border border-slate-100 bg-white object-contain p-0.5 shadow-sm"
-        />
-        <div className="min-w-0">
-          <div className="truncate text-sm font-extrabold tracking-wide text-navy">
-            DOWNTOWN TEKNİK
+    <div className="flex h-full flex-col bg-navy text-white">
+      {/* Marka Başlığı (Stitch Deep Navy) */}
+      <div className="border-b border-white/10 px-4 py-4">
+        <div className="flex items-center gap-3">
+          <img
+            src="/downtown-teknik-icon.png"
+            alt="Downtown Teknik"
+            className="h-10 w-10 shrink-0 rounded-xl bg-white object-contain p-0.5 shadow-sm"
+          />
+          <div className="min-w-0">
+            <div className="truncate text-sm font-extrabold tracking-wide text-white">
+              DOWNTOWN TEKNİK
+            </div>
+            <div className="truncate text-[10px] font-semibold tracking-wider text-cyan-200/80">
+              AVM TESİS YÖNETİM &amp; CMMS
+            </div>
           </div>
-          <div className="truncate text-[10.5px] font-semibold tracking-wider text-slate-500">
-            TEKNİK OPERASYON
-          </div>
+        </div>
+        <div className="mt-2.5 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-300/90">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          OSMANGAZİ / BURSA
         </div>
       </div>
 
@@ -346,12 +352,12 @@ export default function DashboardLayout({
             onClick={() => setMobileMenuOpen(false)}
             className={`flex items-center gap-2.5 rounded-xl px-3 py-2 font-semibold transition ${
               pathname === '/home'
-                ? 'bg-navy-soft text-navy'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                ? 'bg-white/15 text-white shadow-sm ring-1 ring-white/15'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
             }`}
           >
-            <LayoutGrid className="h-4 w-4" />
-            <span>Modül Seçimi</span>
+            <LayoutGrid className={`h-4 w-4 ${pathname === '/home' ? 'text-cyan-300' : 'text-slate-400'}`} />
+            <span>Ana Sayfa</span>
           </Link>
         </div>
 
@@ -371,17 +377,17 @@ export default function DashboardLayout({
                       onClick={() => setMobileMenuOpen(false)}
                       className={`flex items-center gap-2.5 rounded-xl px-3 py-2 font-semibold transition ${
                         isActive
-                          ? 'bg-navy-soft text-navy'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                          ? 'bg-white/15 text-white shadow-sm ring-1 ring-white/15'
+                          : 'text-slate-300 hover:bg-white/10 hover:text-white'
                       }`}
                     >
-                      <span className={isActive ? 'text-turquoise' : 'text-slate-400'}>
+                      <span className={isActive ? 'text-cyan-300' : 'text-slate-400'}>
                         {moduleIcon(mod.key)}
                       </span>
-                      <span>{mod.name}</span>
+                      <span className="truncate">{mod.name}</span>
                     </Link>
                     {isActive && navItems.length > 0 && (
-                      <div className="ml-4 space-y-0.5 border-l-2 border-slate-200 pl-2.5">
+                      <div className="ml-4 space-y-0.5 border-l border-white/15 pl-2.5">
                         {navItems.map((item) => {
                           const subActive = pathname === item.href;
                           return (
@@ -391,8 +397,8 @@ export default function DashboardLayout({
                               onClick={() => setMobileMenuOpen(false)}
                               className={`block rounded-lg px-2.5 py-1.5 text-xs transition ${
                                 subActive
-                                  ? 'bg-turquoise-soft/70 font-bold text-turquoise'
-                                  : 'font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+                                  ? 'bg-cyan-400/20 font-bold text-cyan-200'
+                                  : 'font-medium text-slate-300 hover:bg-white/10 hover:text-white'
                               }`}
                             >
                               {item.label}
@@ -424,12 +430,12 @@ export default function DashboardLayout({
                     onClick={() => setMobileMenuOpen(false)}
                     className={`flex items-center gap-2.5 rounded-xl px-3 py-2 font-semibold transition ${
                       active
-                        ? 'bg-navy-soft text-navy'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                        ? 'bg-white/15 text-white shadow-sm ring-1 ring-white/15'
+                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
                     }`}
                   >
                     <Icon
-                      className={`h-4 w-4 ${active ? 'text-turquoise' : 'text-slate-400'}`}
+                      className={`h-4 w-4 ${active ? 'text-cyan-300' : 'text-slate-400'}`}
                     />
                     <span className="truncate">{item.label}</span>
                   </Link>
@@ -440,17 +446,17 @@ export default function DashboardLayout({
         )}
       </nav>
 
-      <div className="border-t border-slate-200 p-3 space-y-2">
+      <div className="space-y-2 border-t border-white/10 p-3">
         <Link
           href="/download"
           onClick={() => setMobileMenuOpen(false)}
-          className="flex w-full items-center justify-center gap-2 rounded-xl border border-turquoise/40 bg-turquoise-soft/50 px-3 py-2 text-xs font-extrabold text-turquoise transition hover:bg-turquoise-soft"
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-cyan-400/30 bg-cyan-400/15 px-3 py-2 text-xs font-extrabold text-cyan-200 transition hover:bg-cyan-400/25"
         >
           <span>📱 Mobil Uygulama (APK / PWA)</span>
         </Link>
         <button
           onClick={handleSignOut}
-          className="flex w-full items-center gap-2.5 rounded-xl border border-red-200 bg-red-50/70 px-3 py-2 text-xs font-bold text-red-700 transition hover:bg-red-100"
+          className="flex w-full items-center gap-2.5 rounded-xl border border-rose-400/30 bg-rose-500/15 px-3 py-2 text-xs font-bold text-rose-200 transition hover:bg-rose-500/25"
         >
           <LogOut className="h-4 w-4" />
           <span>Oturumu Kapat</span>
@@ -506,7 +512,11 @@ export default function DashboardLayout({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="hidden items-center gap-1.5 rounded-full border border-slate-200 bg-canvas px-3 py-1 text-[11px] font-bold text-slate-700 sm:inline-flex">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              Osmangazi Şube · Online
+            </span>
             {/* Canlı Bildirim Zili */}
             <div ref={notifRef} className="relative">
               <button

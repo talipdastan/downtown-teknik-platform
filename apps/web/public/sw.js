@@ -1,4 +1,4 @@
-const CACHE_NAME = 'downtown-teknik-pwa-v2';
+const CACHE_NAME = 'downtown-teknik-pwa-v3';
 const PRECACHE_URLS = [
   '/downtown-teknik-icon.png',
   '/downtown-teknik-logo.png',
