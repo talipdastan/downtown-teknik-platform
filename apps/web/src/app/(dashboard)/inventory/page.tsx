@@ -6,10 +6,12 @@ import {
   AlertTriangle,
   ArrowDownCircle,
   ArrowUpCircle,
+  ClipboardList,
   Package,
   Pencil,
   Plus,
   Search,
+  ShoppingCart,
   Trash2,
   X,
 } from 'lucide-react';
@@ -17,6 +19,7 @@ import { createClient } from '@/core/supabase/client';
 import { formatDateTime } from '@/core/constants';
 import { useDashboardAuth } from '@/core/DashboardContext';
 import { hasModulePermission } from '@/core/permissions';
+import MaterialRequestsPanel from '@/features/inventory/MaterialRequestsPanel';
 
 type InventoryItem = {
   id: string;
@@ -63,6 +66,8 @@ export default function InventoryPage() {
     hasModulePermission(profile, 'inventory', 'manage');
 
   const queryClient = useQueryClient();
+  const [activeTab, setActiveTab] = useState<'stock' | 'requests'>('stock');
+  const [preselectedRequestItem, setPreselectedRequestItem] = useState<InventoryItem | null>(null);
   const [search, setSearch] = useState('');
   const [onlyCritical, setOnlyCritical] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -252,17 +257,55 @@ export default function InventoryPage() {
             İş emirlerinden otomatik düşen sarf malzeme deposu, kritik stok seviye alarmları ve giriş/çıkış hareketleri.
           </p>
         </div>
-        {canManage && (
-          <button
-            type="button"
-            onClick={() => setShowNew(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-navy px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-navy-hover"
-          >
-            <Plus className="h-4 w-4" />
-            Yeni Malzeme Tanımla
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+            <button
+              type="button"
+              onClick={() => setActiveTab('stock')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
+                activeTab === 'stock'
+                  ? 'bg-navy text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Package className="h-3.5 w-3.5" />
+              Stok Kalemleri
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('requests')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
+                activeTab === 'requests'
+                  ? 'bg-navy text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <ClipboardList className="h-3.5 w-3.5" />
+              Malzeme Talepleri
+            </button>
+          </div>
+          {activeTab === 'stock' && canManage && (
+            <button
+              type="button"
+              onClick={() => setShowNew(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-navy px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-navy-hover"
+            >
+              <Plus className="h-4 w-4" />
+              Yeni Malzeme Tanımla
+            </button>
+          )}
+        </div>
       </div>
+
+      {activeTab === 'requests' ? (
+        <MaterialRequestsPanel
+          inventoryItems={items}
+          preselectedItem={preselectedRequestItem}
+          onClearPreselected={() => setPreselectedRequestItem(null)}
+          onStockUpdated={loadAll}
+        />
+      ) : (
+        <>
 
       {/* KPI Kartları */}
       <div className="grid gap-3 sm:grid-cols-3">
@@ -387,6 +430,18 @@ export default function InventoryPage() {
                           >
                             <ArrowUpCircle className="h-3.5 w-3.5" />
                             Çıkış
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPreselectedRequestItem(item);
+                              setActiveTab('requests');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-900 hover:bg-sky-100"
+                            title="Bu malzeme için satın alma talebi oluştur"
+                          >
+                            <ShoppingCart className="h-3.5 w-3.5" />
+                            Talep Et
                           </button>
                           {canEditItems && (
                             <button
@@ -533,6 +588,8 @@ export default function InventoryPage() {
             </div>
           </form>
         </div>
+      )}
+        </>
       )}
     </div>
   );

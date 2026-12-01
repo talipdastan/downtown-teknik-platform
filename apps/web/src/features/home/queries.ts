@@ -15,6 +15,7 @@ export type HomeOnShiftPerson = {
 
 export type HomeHandoverItem = {
   id: string;
+  outgoing_user_id: string;
   shift_date: string;
   shift_type: 'morning' | 'evening' | 'night';
   branch_group: 'electrical' | 'mechanical' | 'all';
@@ -22,7 +23,8 @@ export type HomeHandoverItem = {
   completed_work: string | null;
   pending_work: string | null;
   important_notes: string | null;
-  target_recipients: Array<{ full_name?: string }> | null;
+  target_recipients: Array<{ profile_id?: string | null; full_name?: string }> | null;
+  shift_handover_reads?: Array<{ user_id: string; read_at: string }> | null;
   handed_over_at: string;
   outgoing?: { full_name: string } | null;
 };
@@ -95,7 +97,7 @@ export async function fetchHomeDashboardSummary(): Promise<HomeDashboardSummary>
       .eq('shift_date', todayIso),
     supabase
       .from('shift_handovers')
-      .select('id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, handed_over_at, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name)')
+      .select('id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, handed_over_at, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), shift_handover_reads(user_id, read_at)')
       .order('handed_over_at', { ascending: false })
       .limit(1),
     supabase

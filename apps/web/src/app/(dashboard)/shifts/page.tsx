@@ -8,7 +8,9 @@ import {
   BellRing,
   BookOpen,
   CalendarDays,
+  CheckCheck,
   CheckCircle2,
+  Eye,
   Pencil,
   Plus,
   Trash2,
@@ -20,10 +22,17 @@ import { useDashboardAuth } from '@/core/DashboardContext';
 import ShiftRosterPlanner from '@/features/shifts/ShiftRosterPlanner';
 
 type TargetRecipient = {
+  profile_id?: string | null;
   full_name?: string;
   department?: string;
   shift_code?: string;
   shift_date?: string;
+};
+
+type ReadReceipt = {
+  user_id: string;
+  read_at: string;
+  profiles?: { full_name: string } | null;
 };
 
 type ShiftRow = {
@@ -37,6 +46,7 @@ type ShiftRow = {
   pending_work: string | null;
   important_notes: string | null;
   target_recipients: TargetRecipient[] | null;
+  shift_handover_reads?: ReadReceipt[] | null;
   incoming_notes: string | null;
   status: 'pending_acceptance' | 'accepted';
   handed_over_at: string;
@@ -92,7 +102,7 @@ export default function ShiftHandoversPage() {
       const { data, error } = await supabase
         .from('shift_handovers')
         .select(
-          'id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, incoming_notes, status, handed_over_at, accepted_at, open_critical_snapshot, energy_alerts_snapshot, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), incoming:profiles!shift_handovers_incoming_user_id_fkey(full_name), departments(name)'
+          'id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, incoming_notes, status, handed_over_at, accepted_at, open_critical_snapshot, energy_alerts_snapshot, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), incoming:profiles!shift_handovers_incoming_user_id_fkey(full_name), departments(name), shift_handover_reads(user_id, read_at, profiles(full_name))'
         )
         .order('shift_date', { ascending: false })
         .order('handed_over_at', { ascending: false })
@@ -187,6 +197,27 @@ export default function ShiftHandoversPage() {
       setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Kayıt güncellenemedi.' });
     } finally {
       setSavingEdit(false);
+    }
+  }
+
+  async function handleMarkRead(handoverId: string) {
+    if (!profile?.id) return;
+    setMsg(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase
+        .from('shift_handover_reads')
+        .upsert(
+          { handover_id: handoverId, user_id: profile.id },
+          { onConflict: 'handover_id,user_id' }
+        );
+      if (error) throw error;
+      await Promise.all([
+        loadAll(),
+        queryClient.invalidateQueries({ queryKey: ['home', 'dashboard-summary'] }),
+      ]);
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Okundu işaretlenemedi.' });
     }
   }
 
@@ -373,6 +404,20 @@ export default function ShiftHandoversPage() {
             ) : (
               rows.map((r) => {
                 const recipients = Array.isArray(r.target_recipients) ? r.target_recipients : [];
+                const reads = Array.isArray(r.shift_handover_reads) ? r.shift_handover_reads : [];
+                const readMap = new Map(reads.map((rd) => [rd.user_id, rd]));
+                const targetWithId = recipients.filter((rec) => Boolean(rec.profile_id));
+                const readTargetCount = targetWithId.filter((rec) =>
+                  rec.profile_id ? readMap.has(rec.profile_id) : false
+                ).length;
+                const totalTargetCount = targetWithId.length;
+                const allTargetRead = totalTargetCount > 0 && readTargetCount >= totalTargetCount;
+                const anyRead = reads.length > 0;
+                const alreadyReadByMe = Boolean(profile?.id && readMap.has(profile.id));
+                const canMarkRead = Boolean(
+                  profile?.id && profile.id !== r.outgoing_user_id && !alreadyReadByMe
+                );
+
                 return (
                   <div key={r.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -384,10 +429,22 @@ export default function ShiftHandoversPage() {
                           <span className="rounded-full bg-navy/10 px-2.5 py-0.5 text-[11px] font-extrabold text-navy">
                             {BRANCH_LABELS[r.branch_group ?? 'all'] ?? 'TEKNİK'}
                           </span>
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            İletildi
-                          </span>
+                          {allTargetRead ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-extrabold text-emerald-800">
+                              <CheckCheck className="h-3.5 w-3.5" />
+                              Sonraki Vardiya Okudu ({readTargetCount}/{totalTargetCount})
+                            </span>
+                          ) : anyRead ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-bold text-sky-900">
+                              <Eye className="h-3.5 w-3.5" />
+                              Okundu ({totalTargetCount > 0 ? `${readTargetCount}/${totalTargetCount}` : reads.length})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-600">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              İletildi · Okunmadı {totalTargetCount > 0 ? `(0/${totalTargetCount})` : ''}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-1 text-xs text-slate-500">
                           Devreden: <strong>{r.outgoing?.full_name ?? '-'}</strong> ({formatDateTime(r.handed_over_at)})
@@ -396,20 +453,39 @@ export default function ShiftHandoversPage() {
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
                             <span className="inline-flex items-center gap-1 font-bold text-sky-800">
                               <BellRing className="h-3 w-3" />
-                              Bildirilen Sonraki Vardiya:
+                              Sonraki Vardiya:
                             </span>
-                            {recipients.map((rec, idx) => (
-                              <span
-                                key={idx}
-                                className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-bold text-sky-900"
-                              >
-                                {rec.full_name}
-                              </span>
-                            ))}
+                            {recipients.map((rec, idx) => {
+                              const rd = rec.profile_id ? readMap.get(rec.profile_id) : undefined;
+                              return (
+                                <span
+                                  key={idx}
+                                  title={rd ? `Okundu: ${formatDateTime(rd.read_at)}` : 'Henüz okumadı'}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-bold ${
+                                    rd
+                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                      : 'border-slate-200 bg-canvas text-slate-600'
+                                  }`}
+                                >
+                                  <span>{rd ? '✓' : '○'}</span>
+                                  <span>{rec.full_name}</span>
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
+                        {canMarkRead && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkRead(r.id)}
+                            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                          >
+                            <CheckCheck className="h-3.5 w-3.5" />
+                            Okudum
+                          </button>
+                        )}
                         {(isAdmin || profile?.id === r.outgoing_user_id) && (
                           <button
                             type="button"

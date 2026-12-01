@@ -536,20 +536,46 @@ export default function HomePage() {
 
                 {handoverRecipients.length > 0 && (
                   <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-2.5 text-[11px]">
-                    <div className="mb-1 flex items-center gap-1 font-extrabold text-sky-900">
-                      <BellRing className="h-3 w-3" />
-                      Bildirilen Sonraki Vardiya:
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {handoverRecipients.map((r, i) => (
-                        <span
-                          key={i}
-                          className="rounded-md bg-white px-2 py-0.5 font-bold text-sky-900"
-                        >
-                          {r.full_name}
-                        </span>
-                      ))}
-                    </div>
+                    {(() => {
+                      const reads = handover.shift_handover_reads ?? [];
+                      const readSet = new Set(reads.map((rd) => rd.user_id));
+                      const targets = handoverRecipients.filter((r) => Boolean(r.profile_id));
+                      const readCount = targets.filter((r) => r.profile_id && readSet.has(r.profile_id)).length;
+                      const allRead = targets.length > 0 && readCount >= targets.length;
+                      return (
+                        <>
+                          <div className="mb-1 flex items-center justify-between gap-1 font-extrabold text-sky-900">
+                            <span className="inline-flex items-center gap-1">
+                              <BellRing className="h-3 w-3" />
+                              Sonraki Vardiya:
+                            </span>
+                            <span className={allRead ? 'text-emerald-700' : 'text-slate-600'}>
+                              {allRead
+                                ? `✓✓ Okudu (${readCount}/${targets.length})`
+                                : `Okundu ${readCount}/${targets.length}`}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {handoverRecipients.map((r, i) => {
+                              const isRead = Boolean(r.profile_id && readSet.has(r.profile_id));
+                              return (
+                                <span
+                                  key={i}
+                                  className={`rounded-md px-2 py-0.5 font-bold ${
+                                    isRead
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-white text-slate-700'
+                                  }`}
+                                >
+                                  {isRead ? '✓ ' : '○ '}
+                                  {r.full_name}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
               </div>

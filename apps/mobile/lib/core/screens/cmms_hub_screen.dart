@@ -324,7 +324,7 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     try {
       final data = await Api.client
           .from('shift_handovers')
-          .select('id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, status, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name)')
+          .select('id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, status, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), shift_handover_reads(user_id, read_at)')
           .order('shift_date', ascending: false)
           .order('handed_over_at', ascending: false)
           .limit(30);
@@ -530,6 +530,23 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     }
   }
 
+  Future<void> _markRead(String handoverId) async {
+    final uid = ref.read(authProvider).profile?.id;
+    if (uid == null) return;
+    try {
+      await Api.client.from('shift_handover_reads').upsert(
+        {'handover_id': handoverId, 'user_id': uid},
+        onConflict: 'handover_id,user_id',
+      );
+      if (mounted) {
+        showAppSnack(context, 'Vardiya devri okundu olarak işaretlendi.');
+        await _load();
+      }
+    } catch (e) {
+      if (mounted) showAppSnack(context, friendlyError(e), error: true);
+    }
+  }
+
   Future<void> _deleteHandover(String id) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -605,12 +622,31 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
                   final pending = r['pending_work']?.toString();
                   final notes = r['important_notes']?.toString();
                   final recipientsRaw = r['target_recipients'];
-                  final recipients = recipientsRaw is List
+                  final recipientMaps = recipientsRaw is List
                       ? recipientsRaw
-                          .map((e) => (e is Map ? e['full_name']?.toString() : null) ?? '')
-                          .where((s) => s.isNotEmpty)
+                          .whereType<Map>()
+                          .map((e) => Map<String, dynamic>.from(e))
                           .toList()
-                      : <String>[];
+                      : <Map<String, dynamic>>[];
+                  final readsRaw = r['shift_handover_reads'];
+                  final readUserIds = readsRaw is List
+                      ? readsRaw
+                          .whereType<Map>()
+                          .map((e) => e['user_id']?.toString() ?? '')
+                          .where((s) => s.isNotEmpty)
+                          .toSet()
+                      : <String>{};
+                  final targetIds = recipientMaps
+                      .map((m) => m['profile_id']?.toString() ?? '')
+                      .where((s) => s.isNotEmpty)
+                      .toList();
+                  final readTargetCount =
+                      targetIds.where((id) => readUserIds.contains(id)).length;
+                  final allTargetRead =
+                      targetIds.isNotEmpty && readTargetCount >= targetIds.length;
+                  final canMarkRead = currentUserId != null &&
+                      r['outgoing_user_id']?.toString() != currentUserId &&
+                      !readUserIds.contains(currentUserId);
 
                   return Card(
                     margin: const EdgeInsets.only(bottom: 8),
@@ -649,18 +685,55 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
                             ],
                           ),
                           const SizedBox(height: 4),
-                          Text(
-                            'Devreden: $outName',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textSecondary,
-                            ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Devreden: $outName',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: allTargetRead
+                                      ? const Color(0xFFD1FAE5)
+                                      : readUserIds.isNotEmpty
+                                          ? const Color(0xFFE0F2FE)
+                                          : AppColors.background,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  allTargetRead
+                                      ? '✓✓ Sonraki Vardiya Okudu ($readTargetCount/${targetIds.length})'
+                                      : readUserIds.isNotEmpty
+                                          ? 'Okundu (${targetIds.isNotEmpty ? '$readTargetCount/${targetIds.length}' : readUserIds.length})'
+                                          : 'Okunmadı',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    color: allTargetRead
+                                        ? const Color(0xFF065F46)
+                                        : readUserIds.isNotEmpty
+                                            ? const Color(0xFF0C4A6E)
+                                            : AppColors.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                          if (recipients.isNotEmpty) ...[
+                          if (recipientMaps.isNotEmpty) ...[
                             const SizedBox(height: 3),
                             Text(
-                              'Bildirilen Sonraki Vardiya: ${recipients.join(', ')}',
+                              'Sonraki Vardiya: ${recipientMaps.map((m) {
+                                final pid = m['profile_id']?.toString() ?? '';
+                                final mark = pid.isNotEmpty && readUserIds.contains(pid) ? '✓ ' : '○ ';
+                                return '$mark${m['full_name'] ?? ''}';
+                              }).join(', ')}',
                               style: const TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w700,
@@ -703,12 +776,18 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
                               'Not: $notes',
                               style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
                             ),
-                          if (canEdit || isAdmin) ...[
+                          if (canMarkRead || canEdit || isAdmin) ...[
                             const SizedBox(height: 8),
                             Wrap(
                               spacing: 8,
                               runSpacing: 6,
                               children: [
+                                if (canMarkRead)
+                                  FilledButton.icon(
+                                    onPressed: () => _markRead(r['id'].toString()),
+                                    icon: const Icon(Icons.done_all_rounded, size: 15),
+                                    label: const Text('Okudum', style: TextStyle(fontSize: 12)),
+                                  ),
                                 if (canEdit)
                                   OutlinedButton.icon(
                                     onPressed: () => _editHandover(r),
