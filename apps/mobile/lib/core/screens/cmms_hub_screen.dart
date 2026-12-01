@@ -7,6 +7,7 @@ import '../network/api_client.dart';
 import '../theme/app_theme.dart';
 import '../utils/error_utils.dart';
 import '../widgets/common_widgets.dart';
+import 'shift_handover_form_screen.dart';
 
 /// Mobil Kurumsal CMMS Merkezi (Faz 3):
 /// 1) Planlı Bakım & Günlük Checklist (Uygun Değil -> Otomatik Arıza Kaydı)
@@ -342,102 +343,44 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     }
   }
 
+  String _detectCurrentShiftType() {
+    final now = DateTime.now();
+    final mins = now.hour * 60 + now.minute;
+    if (mins >= 450 && mins < 930) return 'morning';
+    if (mins >= 930 && mins < 1410) return 'evening';
+    return 'night';
+  }
+
   Future<void> _createNew() async {
-    final completedCtrl = TextEditingController();
-    final pendingCtrl = TextEditingController();
-    final notesCtrl = TextEditingController();
-    var shiftType = 'morning';
-    var branchGroup = '';
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => AlertDialog(
-          title: const Text('Vardiya Devret & Bildir'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<String>(
-                  initialValue: shiftType,
-                  decoration: const InputDecoration(labelText: 'Vardiya'),
-                  items: const [
-                    DropdownMenuItem(value: 'morning', child: Text('Sabah (07:30-15:30)')),
-                    DropdownMenuItem(value: 'evening', child: Text('Akşam (15:30-23:30)')),
-                    DropdownMenuItem(value: 'night', child: Text('Gece (23:30-07:30)')),
-                  ],
-                  onChanged: (v) => setS(() => shiftType = v ?? 'morning'),
-                ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<String>(
-                  initialValue: branchGroup,
-                  decoration: const InputDecoration(labelText: 'Kime İletilsin?'),
-                  items: const [
-                    DropdownMenuItem(value: '', child: Text('Otomatik (Kendi Branşım)')),
-                    DropdownMenuItem(value: 'electrical', child: Text('Elektrik Ekibi')),
-                    DropdownMenuItem(value: 'mechanical', child: Text('Mekanik / İnşaat Ekibi')),
-                    DropdownMenuItem(value: 'all', child: Text('Tüm Teknik Ekip')),
-                  ],
-                  onChanged: (v) => setS(() => branchGroup = v ?? ''),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: completedCtrl,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: '1. Vardiyada Yapılan İşler',
-                    hintText: 'Tamamlanan arızalar, bakımlar...',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: pendingCtrl,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: '2. Devam Edilecek İşler',
-                    hintText: 'Sonraki vardiyanın takip edeceği işler...',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: notesCtrl,
-                  maxLines: 2,
-                  decoration: const InputDecoration(
-                    labelText: '3. Önemli Uyarı / Notlar (Opsiyonel)',
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('İptal')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Devret & Bildir')),
-          ],
+    final result = await Navigator.of(context).push<ShiftHandoverFormResult>(
+      MaterialPageRoute(
+        builder: (_) => ShiftHandoverFormScreen(
+          initialShiftType: _detectCurrentShiftType(),
         ),
       ),
     );
-    if (ok != true) return;
-    if (completedCtrl.text.trim().isEmpty &&
-        pendingCtrl.text.trim().isEmpty &&
-        notesCtrl.text.trim().isEmpty) {
-      if (mounted) {
-        showAppSnack(context, 'En az bir alan doldurulmalıdır.', error: true);
-      }
-      return;
-    }
+    if (result == null) return;
     try {
       await Api.client.rpc(
         'rpc_create_shift_handover',
         params: {
           'p_shift_date': DateTime.now().toIso8601String().substring(0, 10),
-          'p_shift_type': shiftType,
-          'p_branch_group': branchGroup.isEmpty ? null : branchGroup,
-          'p_completed_work': completedCtrl.text.trim().isEmpty ? null : completedCtrl.text.trim(),
-          'p_pending_work': pendingCtrl.text.trim().isEmpty ? null : pendingCtrl.text.trim(),
-          'p_important_notes': notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+          'p_shift_type': result.shiftType,
+          'p_branch_group':
+              result.branchGroup.isEmpty ? null : result.branchGroup,
+          'p_completed_work':
+              result.completedWork.isEmpty ? null : result.completedWork,
+          'p_pending_work':
+              result.pendingWork.isEmpty ? null : result.pendingWork,
+          'p_important_notes':
+              result.importantNotes.isEmpty ? null : result.importantNotes,
         },
       );
       if (mounted) {
-        showAppSnack(context, 'Vardiya notları sonraki vardiyadaki branş ekibine iletildi.');
+        showAppSnack(
+          context,
+          'Vardiya notları sonraki vardiyadaki branş ekibine iletildi.',
+        );
         await _load();
       }
     } catch (e) {
@@ -446,67 +389,25 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
   }
 
   Future<void> _editHandover(Map<String, dynamic> row) async {
-    final completedCtrl = TextEditingController(
-      text: (row['completed_work'] ?? row['summary_notes'] ?? '').toString(),
-    );
-    final pendingCtrl = TextEditingController(
-      text: (row['pending_work'] ?? '').toString(),
-    );
-    final notesCtrl = TextEditingController(
-      text: (row['important_notes'] ?? '').toString(),
-    );
-    var shiftType = row['shift_type']?.toString() ?? 'morning';
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => AlertDialog(
-          title: const Text('Vardiya Devrini Düzenle'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<String>(
-                  initialValue: shiftType,
-                  items: const [
-                    DropdownMenuItem(value: 'morning', child: Text('Sabah (07:30-15:30)')),
-                    DropdownMenuItem(value: 'evening', child: Text('Akşam (15:30-23:30)')),
-                    DropdownMenuItem(value: 'night', child: Text('Gece (23:30-07:30)')),
-                  ],
-                  onChanged: (v) => setS(() => shiftType = v ?? 'morning'),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: completedCtrl,
-                  maxLines: 3,
-                  decoration: const InputDecoration(labelText: '1. Yapılan İşler'),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: pendingCtrl,
-                  maxLines: 3,
-                  decoration: const InputDecoration(labelText: '2. Devam Edilecek İşler'),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: notesCtrl,
-                  maxLines: 2,
-                  decoration: const InputDecoration(labelText: '3. Önemli Notlar'),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('İptal')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Kaydet')),
-          ],
+    final result = await Navigator.of(context).push<ShiftHandoverFormResult>(
+      MaterialPageRoute(
+        builder: (_) => ShiftHandoverFormScreen(
+          isEditing: true,
+          initialShiftType: row['shift_type']?.toString() ?? 'morning',
+          initialCompletedWork:
+              (row['completed_work'] ?? row['summary_notes'] ?? '').toString(),
+          initialPendingWork: (row['pending_work'] ?? '').toString(),
+          initialImportantNotes: (row['important_notes'] ?? '').toString(),
         ),
       ),
     );
-    if (ok != true) return;
+    if (result == null) return;
     final summary = [
-      if (completedCtrl.text.trim().isNotEmpty) 'Yapılan İşler: ${completedCtrl.text.trim()}',
-      if (pendingCtrl.text.trim().isNotEmpty) 'Devam Edilecek İşler: ${pendingCtrl.text.trim()}',
-      if (notesCtrl.text.trim().isNotEmpty) 'Notlar: ${notesCtrl.text.trim()}',
+      if (result.completedWork.isNotEmpty)
+        'Yapılan İşler: ${result.completedWork}',
+      if (result.pendingWork.isNotEmpty)
+        'Devam Edilecek İşler: ${result.pendingWork}',
+      if (result.importantNotes.isNotEmpty) 'Notlar: ${result.importantNotes}',
     ].join('\n');
     if (summary.isEmpty) return;
 
@@ -514,10 +415,13 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
       await Api.client
           .from('shift_handovers')
           .update({
-            'shift_type': shiftType,
-            'completed_work': completedCtrl.text.trim().isEmpty ? null : completedCtrl.text.trim(),
-            'pending_work': pendingCtrl.text.trim().isEmpty ? null : pendingCtrl.text.trim(),
-            'important_notes': notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+            'shift_type': result.shiftType,
+            'completed_work':
+                result.completedWork.isEmpty ? null : result.completedWork,
+            'pending_work':
+                result.pendingWork.isEmpty ? null : result.pendingWork,
+            'important_notes':
+                result.importantNotes.isEmpty ? null : result.importantNotes,
             'summary_notes': summary,
           })
           .eq('id', row['id'].toString());

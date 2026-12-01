@@ -25,6 +25,7 @@ import {
 } from '@/core/supabase/selects';
 import { useDashboardAuth } from '@/core/DashboardContext';
 import {
+  defaultEnergyScopesForDepartment,
   defaultModulePermission,
   hasCoreAction,
   hasModulePermission,
@@ -40,6 +41,7 @@ import {
   ApprovalStatus,
   CoreActionKey,
   Department,
+  EnergyMeterScope,
   ModulePermissionKey,
   ModulePermissionSet,
   Profile,
@@ -115,6 +117,10 @@ export default function AdminUsersPage() {
     Record<EditableModuleKey, Record<ModulePermissionKey, boolean>>
   >(() => buildModuleMapForRole('technician'));
   const [permCoreActions, setPermCoreActions] = useState<CoreActionKey[]>([]);
+  const [permEnergyScopes, setPermEnergyScopes] = useState<EnergyMeterScope[]>([
+    'electric',
+    'mechanical',
+  ]);
   const [permResetDefaults, setPermResetDefaults] = useState(false);
   const [savingPerm, setSavingPerm] = useState(false);
 
@@ -518,6 +524,12 @@ export default function AdminUsersPage() {
     setPermTarget(r);
     setPermModules(buildModuleMapForRole(r.role, r.permissions));
     setPermCoreActions(r.permissions?.core_actions ?? []);
+    const explicitScopes = r.permissions?.energy_scopes;
+    setPermEnergyScopes(
+      Array.isArray(explicitScopes)
+        ? explicitScopes
+        : defaultEnergyScopesForDepartment(r.role, r.departments?.name)
+    );
     setPermResetDefaults(false);
   }
 
@@ -556,11 +568,21 @@ export default function AdminUsersPage() {
     );
   }
 
+  function toggleEnergyScope(scope: EnergyMeterScope) {
+    setPermResetDefaults(false);
+    setPermEnergyScopes((prev) =>
+      prev.includes(scope) ? prev.filter((x) => x !== scope) : [...prev, scope]
+    );
+  }
+
   function resetPermToRoleDefault() {
     if (!permTarget) return;
     setPermModules(buildModuleMapForRole(permTarget.role));
     setPermCoreActions(
       permTarget.role === 'system_admin' ? CORE_ACTION_DEFS.map((a) => a.key) : []
+    );
+    setPermEnergyScopes(
+      defaultEnergyScopesForDepartment(permTarget.role, permTarget.departments?.name)
     );
     setPermResetDefaults(true);
   }
@@ -595,6 +617,13 @@ export default function AdminUsersPage() {
         : permCoreActions.filter((k) => k !== 'manage_modules');
       if (allowedCoreActions.length > 0) {
         payload.core_actions = allowedCoreActions;
+      }
+      if (
+        !permResetDefaults &&
+        permTarget.role !== 'system_admin' &&
+        permTarget.role !== 'technical_manager'
+      ) {
+        payload.energy_scopes = permEnergyScopes;
       }
 
       const { error } = await supabase.rpc('rpc_update_user_permissions', {
@@ -1396,10 +1425,12 @@ export default function AdminUsersPage() {
           isAdmin={isAdmin}
           permModules={permModules}
           permCoreActions={permCoreActions}
+          permEnergyScopes={permEnergyScopes}
           savingPerm={savingPerm}
           onSetAllModulePerms={setAllModulePerms}
           onToggleModulePerm={toggleModulePerm}
           onToggleCoreAction={toggleCoreAction}
+          onToggleEnergyScope={toggleEnergyScope}
           onResetToDefault={resetPermToRoleDefault}
           onSave={savePermissions}
           onClose={() => setPermTarget(null)}

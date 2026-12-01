@@ -1,9 +1,27 @@
 import {
   CoreActionKey,
+  EnergyMeterScope,
   ModulePermissionKey,
   Profile,
   UserRole,
 } from '@/types/database';
+
+export const ENERGY_SCOPE_DEFS: {
+  key: EnergyMeterScope;
+  label: string;
+  desc: string;
+}[] = [
+  {
+    key: 'electric',
+    label: 'Elektrik Sayaçları & Verileri',
+    desc: 'Aktif/reaktif elektrik sayaçları, okumaları ve elektrik faturaları',
+  },
+  {
+    key: 'mechanical',
+    label: 'Mekanik Sayaçlar & Verileri',
+    desc: 'Su, doğalgaz, ısıtma, soğutma sayaçları, okumaları ve faturaları',
+  },
+];
 
 export const MODULE_PERMISSION_DEFS: {
   key: ModulePermissionKey;
@@ -101,4 +119,40 @@ export function hasCoreAction(
   if (!profile || profile.approval_status !== 'approved') return false;
   if (profile.role === 'system_admin') return true;
   return Boolean(profile.permissions?.core_actions?.includes(action));
+}
+
+export function defaultEnergyScopesForDepartment(
+  role: UserRole,
+  departmentName?: string | null
+): EnergyMeterScope[] {
+  if (role === 'system_admin' || role === 'technical_manager') {
+    return ['electric', 'mechanical'];
+  }
+  const d = (departmentName ?? '').toLowerCase();
+  if (d.includes('elektrik')) return ['electric'];
+  if (
+    d.includes('mekanik') ||
+    d.includes('havuz') ||
+    d.includes('inşaat') ||
+    d.includes('insaat')
+  ) {
+    return ['mechanical'];
+  }
+  return ['electric', 'mechanical'];
+}
+
+export function canAccessEnergyScope(
+  profile: Profile | null | undefined,
+  scope: EnergyMeterScope,
+  departmentName?: string | null
+): boolean {
+  if (!profile || profile.approval_status !== 'approved') return false;
+  if (profile.role === 'system_admin' || profile.role === 'technical_manager') {
+    return true;
+  }
+  const explicit = profile.permissions?.energy_scopes;
+  if (Array.isArray(explicit)) {
+    return explicit.includes(scope);
+  }
+  return defaultEnergyScopesForDepartment(profile.role, departmentName).includes(scope);
 }

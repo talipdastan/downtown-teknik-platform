@@ -164,6 +164,39 @@ class ProfileModel {
     return false;
   }
 
+  /// Varsayılan enerji sayaç kapsamı ('electric' | 'mechanical').
+  static Set<String> defaultEnergyScopes(String role, String? departmentName) {
+    if (role == 'system_admin' || role == 'technical_manager') {
+      return {'electric', 'mechanical'};
+    }
+    final d = (departmentName ?? '').toLowerCase();
+    if (d.contains('elektrik')) return {'electric'};
+    if (d.contains('mekanik') ||
+        d.contains('havuz') ||
+        d.contains('inşaat') ||
+        d.contains('insaat')) {
+      return {'mechanical'};
+    }
+    return {'electric', 'mechanical'};
+  }
+
+  /// Kullanıcının elektrik/mekanik sayaç grubuna erişim yetkisi.
+  Set<String> get effectiveEnergyScopes {
+    if (role == 'system_admin' || role == 'technical_manager') {
+      return {'electric', 'mechanical'};
+    }
+    final raw = permissions['energy_scopes'];
+    if (raw is List) {
+      return raw.map((e) => e.toString()).toSet();
+    }
+    return defaultEnergyScopes(role, departmentName);
+  }
+
+  bool canAccessEnergyScope(String scope) {
+    if (!isApproved) return false;
+    return effectiveEnergyScopes.contains(scope);
+  }
+
   factory ProfileModel.fromJson(Map<String, dynamic> json) {
     final rawPerms = json['permissions'];
     return ProfileModel(

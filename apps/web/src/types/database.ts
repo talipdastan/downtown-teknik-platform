@@ -35,9 +35,12 @@ export interface ModulePermissionSet {
   actions?: string[];
 }
 
+export type EnergyMeterScope = 'electric' | 'mechanical';
+
 export interface UserPermissionsJson {
   modules?: Record<string, ModulePermissionSet>;
   core_actions?: CoreActionKey[];
+  energy_scopes?: EnergyMeterScope[];
 }
 
 export interface Profile {

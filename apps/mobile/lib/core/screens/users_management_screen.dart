@@ -337,6 +337,7 @@ class _UsersManagementScreenState extends ConsumerState<UsersManagementScreen> {
       for (final a in CoreAction.values)
         if (target.hasCoreAction(a)) a.key,
     };
+    final energyScopes = Set<String>.from(target.effectiveEnergyScopes);
     bool resetToDefaults = false;
     bool saving = false;
 
@@ -583,6 +584,79 @@ class _UsersManagementScreenState extends ConsumerState<UsersManagementScreen> {
                         ),
                         const SizedBox(height: 6),
                         buildModuleSection('energy', 'Enerji Takip Modülü'),
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppColors.turquoiseSoft.withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: AppColors.primaryNavy.withValues(alpha: 0.25),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'ENERJİ / SAYAÇ VERİ KAPSAMI',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.primaryNavy,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Seçili olmayan sayaç grubu bu personel için tüm sayaç, okuma ve rapor ekranlarından gizlenir.',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Builder(builder: (_) {
+                                final isMgrRole = selectedRole == 'system_admin' ||
+                                    selectedRole == 'technical_manager';
+                                return Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    FilterChip(
+                                      label: const Text('Elektrik Sayaçları'),
+                                      selected: isMgrRole ||
+                                          energyScopes.contains('electric'),
+                                      onSelected: isMgrRole
+                                          ? null
+                                          : (v) => setSheet(() {
+                                                resetToDefaults = false;
+                                                if (v) {
+                                                  energyScopes.add('electric');
+                                                } else {
+                                                  energyScopes.remove('electric');
+                                                }
+                                              }),
+                                    ),
+                                    FilterChip(
+                                      label: const Text('Mekanik Sayaçlar'),
+                                      selected: isMgrRole ||
+                                          energyScopes.contains('mechanical'),
+                                      onSelected: isMgrRole
+                                          ? null
+                                          : (v) => setSheet(() {
+                                                resetToDefaults = false;
+                                                if (v) {
+                                                  energyScopes.add('mechanical');
+                                                } else {
+                                                  energyScopes.remove('mechanical');
+                                                }
+                                              }),
+                                    ),
+                                  ],
+                                );
+                              }),
+                            ],
+                          ),
+                        ),
                         const SizedBox(height: 8),
                         buildModuleSection('work_tracking', 'İş Takip Modülü'),
                         const SizedBox(height: 12),
@@ -855,6 +929,10 @@ class _UsersManagementScreenState extends ConsumerState<UsersManagementScreen> {
                                               'modules': modulesPayload,
                                             if (allowedCore.isNotEmpty)
                                               'core_actions': allowedCore,
+                                            if (!resetToDefaults &&
+                                                selectedRole != 'system_admin' &&
+                                                selectedRole != 'technical_manager')
+                                              'energy_scopes': energyScopes.toList(),
                                           };
 
                                           await Api.client.rpc(

@@ -1,11 +1,12 @@
 'use client';
 
 import { KeyRound, Pencil, Shield, Trash2, X } from 'lucide-react';
-import { MODULE_PERMISSION_DEFS, ROLE_LABELS } from '@/core/permissions';
+import { ENERGY_SCOPE_DEFS, MODULE_PERMISSION_DEFS, ROLE_LABELS } from '@/core/permissions';
 import {
   ApprovalStatus,
   CoreActionKey,
   Department,
+  EnergyMeterScope,
   ModulePermissionKey,
   ModulePermissionSet,
   UserRole,
@@ -264,10 +265,12 @@ export function UserPermissionsModal({
   isAdmin,
   permModules,
   permCoreActions,
+  permEnergyScopes,
   savingPerm,
   onSetAllModulePerms,
   onToggleModulePerm,
   onToggleCoreAction,
+  onToggleEnergyScope,
   onResetToDefault,
   onSave,
   onClose,
@@ -276,10 +279,12 @@ export function UserPermissionsModal({
   isAdmin: boolean;
   permModules: Record<EditableModuleKey, ModulePermissionSet>;
   permCoreActions: CoreActionKey[];
+  permEnergyScopes: EnergyMeterScope[];
   savingPerm: boolean;
   onSetAllModulePerms: (mod: EditableModuleKey, val: boolean) => void;
   onToggleModulePerm: (mod: EditableModuleKey, key: ModulePermissionKey) => void;
   onToggleCoreAction: (act: CoreActionKey) => void;
+  onToggleEnergyScope: (scope: EnergyMeterScope) => void;
   onResetToDefault: () => void;
   onSave: () => void;
   onClose: () => void;
@@ -385,7 +390,48 @@ export function UserPermissionsModal({
 
           <div className="space-y-3">
             <div className="text-xs font-extrabold uppercase tracking-wider text-navy">
-              2. Çekirdek Yönetim Yetkileri (Core Actions)
+              2. Enerji & Sayaç Veri Kapsamı (Elektrik / Mekanik)
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Seçili olmayan sayaç grubu bu personel için tüm sayaç listesi, okuma, rapor ve fatura ekranlarından gizlenir.
+              Sistem Yöneticisi ve Teknik Yönetici her iki grubu da her zaman görür.
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {ENERGY_SCOPE_DEFS.map((sc) => {
+                const isMgr =
+                  target.role === 'system_admin' || target.role === 'technical_manager';
+                const checked = isMgr || permEnergyScopes.includes(sc.key);
+                return (
+                  <label
+                    key={sc.key}
+                    className={`flex items-start gap-2.5 rounded-xl border p-3 transition ${
+                      isMgr
+                        ? 'cursor-not-allowed border-emerald-200 bg-emerald-50/50 opacity-80'
+                        : checked
+                        ? 'cursor-pointer border-turquoise bg-turquoise-soft/30'
+                        : 'cursor-pointer border-slate-200 bg-white hover:bg-canvas'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={isMgr}
+                      checked={checked}
+                      onChange={() => onToggleEnergyScope(sc.key)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-navy"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">{sc.label}</div>
+                      <div className="mt-0.5 text-[11px] text-slate-500">{sc.desc}</div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-navy">
+              3. Çekirdek Yönetim Yetkileri (Core Actions)
             </div>
 
             <div className="grid gap-2 sm:grid-cols-2">
