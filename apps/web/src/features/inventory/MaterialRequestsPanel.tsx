@@ -11,6 +11,7 @@ import {
   Plus,
   ShoppingCart,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { createClient } from '@/core/supabase/client';
@@ -49,6 +50,21 @@ type MaterialRequestRow = {
   requester?: { full_name: string } | null;
 };
 
+type DraftRequestLine = {
+  key: string;
+  inventory_item_id: string | null;
+  item_code: string;
+  item_name: string;
+  category: InventoryLiteItem['category'];
+  quantity: string;
+  unit: string;
+  estimated_unit_cost: number;
+  reason: string;
+  urgency: 'normal' | 'urgent';
+};
+
+const UNIT_OPTIONS = ['Adet', 'Kg', 'Metre', 'Kutu', 'Litre', 'Paket', 'Takım', 'Rulo', 'Çift'];
+
 const CAT_LABELS: Record<InventoryLiteItem['category'], string> = {
   elektrik: 'Elektrik',
   mekanik: 'Mekanik',
@@ -65,6 +81,21 @@ const STATUS_META: Record<RequestStatus, { label: string; cls: string }> = {
   received: { label: 'Teslim Alındı', cls: 'bg-emerald-100 text-emerald-800' },
   rejected: { label: 'Reddedildi', cls: 'bg-rose-100 text-rose-800' },
 };
+
+function createEmptyLine(): DraftRequestLine {
+  return {
+    key: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    inventory_item_id: null,
+    item_code: '',
+    item_name: '',
+    category: 'diger',
+    quantity: '1',
+    unit: 'Adet',
+    estimated_unit_cost: 0,
+    reason: '',
+    urgency: 'normal',
+  };
+}
 
 function escapeXml(v: string): string {
   return v
@@ -100,7 +131,7 @@ function buildOrderExcelXml(rows: MaterialRequestRow[], consolidateSameItems: bo
     for (const r of rows) {
       const key = `${(r.item_code ?? '').trim().toUpperCase()}__${r.item_name.trim().toUpperCase()}__${r.unit.trim().toUpperCase()}`;
       const existing = grouped.get(key);
-      const qty = Number(r.quantity || 0);
+      const qty = Math.max(1, Math.round(Number(r.quantity || 1)));
       const unitCost = Number(r.estimated_unit_cost || 0);
       if (existing) {
         existing.quantity += qty;
@@ -136,7 +167,7 @@ function buildOrderExcelXml(rows: MaterialRequestRow[], consolidateSameItems: bo
     exportRows = Array.from(grouped.values());
   } else {
     exportRows = rows.map((r) => {
-      const qty = Number(r.quantity || 0);
+      const qty = Math.max(1, Math.round(Number(r.quantity || 1)));
       const unitCost = Number(r.estimated_unit_cost || 0);
       return {
         requestNumbers: r.request_number,
@@ -187,7 +218,7 @@ function buildOrderExcelXml(rows: MaterialRequestRow[], consolidateSameItems: bo
         ${cell(r.code)}
         ${cell(r.name)}
         ${cell(r.category)}
-        ${cell(r.quantity, 'Number', 'num')}
+        ${cell(r.quantity, 'Number', 'int')}
         ${cell(r.unit)}
         ${cell(r.urgency, 'String', r.urgency === 'ACİL' ? 'urgent' : undefined)}
         ${cell(r.unitCost, 'Number', 'money')}
@@ -213,7 +244,7 @@ function buildOrderExcelXml(rows: MaterialRequestRow[], consolidateSameItems: bo
       <Font ss:Bold="1" ss:Color="#9F1239"/>
       <Interior ss:Color="#FFE4E6" ss:Pattern="Solid"/>
     </Style>
-    <Style ss:ID="num"><NumberFormat ss:Format="0.##"/></Style>
+    <Style ss:ID="int"><NumberFormat ss:Format="0"/></Style>
     <Style ss:ID="money"><NumberFormat ss:Format="#,##0.00"/></Style>
     <Style ss:ID="total">
       <Font ss:Bold="1" ss:Color="#17365D"/>
@@ -287,29 +318,32 @@ export default function MaterialRequestsPanel({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [consolidateExport, setConsolidateExport] = useState(true);
 
-  // Yeni talep formu
-  const [linkedItemId, setLinkedItemId] = useState('');
-  const [itemCode, setItemCode] = useState('');
-  const [itemName, setItemName] = useState('');
-  const [category, setCategory] = useState<InventoryLiteItem['category']>('elektrik');
-  const [quantity, setQuantity] = useState('1');
-  const [unit, setUnit] = useState('Adet');
-  const [unitCost, setUnitCost] = useState('0');
-  const [urgency, setUrgency] = useState<'normal' | 'urgent'>('normal');
-  const [reason, setReason] = useState('');
+  // Çoklu satırlı tek-satır-kompakt talep formu (ön tanımlı 1 hazır satır)
+  const [lines, setLines] = useState<DraftRequestLine[]>(() => [createEmptyLine()]);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (preselectedItem) {
-      setLinkedItemId(preselectedItem.id);
-      setItemCode(preselectedItem.code);
-      setItemName(preselectedItem.name);
-      setCategory(preselectedItem.category);
-      setUnit(preselectedItem.unit);
-      setUnitCost(String(preselectedItem.unit_cost ?? 0));
-      const suggested = Math.max(1, Number(preselectedItem.min_stock || 5) * 2 - Number(preselectedItem.current_stock || 0));
-      setQuantity(String(suggested));
-      setUrgency(Number(preselectedItem.current_stock) <= Number(preselectedItem.min_stock) ? 'urgent' : 'normal');
+      const suggested = Math.max(
+        1,
+        Math.round(Number(preselectedItem.min_stock || 5) * 2 - Number(preselectedItem.current_stock || 0))
+      );
+      const newLine: DraftRequestLine = {
+        key: `${Date.now()}-${preselectedItem.id}`,
+        inventory_item_id: preselectedItem.id,
+        item_code: preselectedItem.code,
+        item_name: preselectedItem.name,
+        category: preselectedItem.category,
+        quantity: String(suggested),
+        unit: UNIT_OPTIONS.includes(preselectedItem.unit) ? preselectedItem.unit : 'Adet',
+        estimated_unit_cost: Number(preselectedItem.unit_cost ?? 0),
+        reason: '',
+        urgency: Number(preselectedItem.current_stock) <= Number(preselectedItem.min_stock) ? 'urgent' : 'normal',
+      };
+      setLines((prev) => {
+        if (prev.length === 1 && !prev[0].item_name.trim()) return [newLine];
+        return [...prev, newLine];
+      });
       onClearPreselected();
     }
   }, [preselectedItem, onClearPreselected]);
@@ -344,45 +378,78 @@ export default function MaterialRequestsPanel({
     [requests, selectedIds]
   );
 
-  function handleSelectInventoryItem(id: string) {
-    setLinkedItemId(id);
-    const found = inventoryItems.find((i) => i.id === id);
-    if (found) {
-      setItemCode(found.code);
-      setItemName(found.name);
-      setCategory(found.category);
-      setUnit(found.unit);
-      setUnitCost(String(found.unit_cost ?? 0));
+  function updateLine(key: string, patch: Partial<DraftRequestLine>) {
+    setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  }
+
+  function handleNameChange(key: string, value: string) {
+    // Mevcut stok listesinden eşleşme varsa otomatik bağla
+    const matched = inventoryItems.find(
+      (i) => i.name.toLowerCase() === value.trim().toLowerCase() || `${i.code} - ${i.name}` === value.trim()
+    );
+    if (matched) {
+      updateLine(key, {
+        inventory_item_id: matched.id,
+        item_code: matched.code,
+        item_name: matched.name,
+        category: matched.category,
+        unit: UNIT_OPTIONS.includes(matched.unit) ? matched.unit : 'Adet',
+        estimated_unit_cost: Number(matched.unit_cost ?? 0),
+      });
+    } else {
+      updateLine(key, {
+        inventory_item_id: null,
+        item_code: '',
+        item_name: value,
+      });
     }
   }
 
-  async function handleCreateRequest(e: React.FormEvent) {
+  function handleAddLine() {
+    setLines((prev) => [...prev, createEmptyLine()]);
+  }
+
+  function handleRemoveLine(key: string) {
+    setLines((prev) => (prev.length <= 1 ? [createEmptyLine()] : prev.filter((l) => l.key !== key)));
+  }
+
+  async function handleCreateBatchRequests(e: React.FormEvent) {
     e.preventDefault();
-    if (!profile?.id || !itemName.trim()) return;
+    if (!profile?.id) return;
+
+    const validLines = lines.filter((l) => l.item_name.trim().length > 0);
+    if (validLines.length === 0) {
+      setMsg({ type: 'err', text: 'En az bir satırda malzeme adı girmelisiniz.' });
+      return;
+    }
+
+    const rowsToInsert = validLines.map((l) => {
+      const intQty = Math.max(1, parseInt(l.quantity.replace(/[^0-9]/g, ''), 10) || 1);
+      return {
+        inventory_item_id: l.inventory_item_id,
+        item_code: l.item_code.trim().toUpperCase() || null,
+        item_name: l.item_name.trim(),
+        category: l.category,
+        quantity: intQty,
+        unit: l.unit || 'Adet',
+        estimated_unit_cost: Number(l.estimated_unit_cost) || 0,
+        urgency: l.urgency,
+        reason: l.reason.trim() || null,
+        requested_by: profile.id,
+      };
+    });
+
     setSubmitting(true);
     setMsg(null);
     try {
       const supabase = createClient();
-      const { error } = await supabase.from('material_requests').insert({
-        inventory_item_id: linkedItemId || null,
-        item_code: itemCode.trim().toUpperCase() || null,
-        item_name: itemName.trim(),
-        category,
-        quantity: Number(quantity) || 1,
-        unit: unit.trim() || 'Adet',
-        estimated_unit_cost: Number(unitCost) || 0,
-        urgency,
-        reason: reason.trim() || null,
-        requested_by: profile.id,
-      });
+      const { error } = await supabase.from('material_requests').insert(rowsToInsert);
       if (error) throw error;
-      setLinkedItemId('');
-      setItemCode('');
-      setItemName('');
-      setQuantity('1');
-      setReason('');
-      setUrgency('normal');
-      setMsg({ type: 'ok', text: 'Malzeme talebi oluşturuldu ve yöneticilere bildirildi.' });
+      setLines([createEmptyLine()]);
+      setMsg({
+        type: 'ok',
+        text: `${rowsToInsert.length} kalem malzeme talebi tek seferde oluşturuldu ve yöneticilere bildirildi.`,
+      });
       await reload();
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Talep oluşturulamadı.' });
@@ -474,7 +541,7 @@ export default function MaterialRequestsPanel({
         const { error: moveErr } = await supabase.rpc('rpc_record_stock_movement', {
           p_item_id: row.inventory_item_id,
           p_movement_type: 'in',
-          p_quantity: Number(row.quantity),
+          p_quantity: Math.round(Number(row.quantity)),
           p_note: `Malzeme Talebi Teslim (${row.request_number})`,
         });
         if (moveErr) throw moveErr;
@@ -485,7 +552,7 @@ export default function MaterialRequestsPanel({
         type: 'ok',
         text:
           addToStock && row.inventory_item_id
-            ? `${row.request_number} teslim alındı ve ${row.quantity} ${row.unit} stoğa eklendi.`
+            ? `${row.request_number} teslim alındı ve ${Math.round(Number(row.quantity))} ${row.unit} stoğa eklendi.`
             : `${row.request_number} → ${STATUS_META[nextStatus].label}.`,
       });
       await reload();
@@ -497,8 +564,9 @@ export default function MaterialRequestsPanel({
   async function handleEditRequest(row: MaterialRequestRow) {
     const nextName = window.prompt('Malzeme adı:', row.item_name);
     if (nextName === null || !nextName.trim()) return;
-    const nextQty = window.prompt('Miktar:', String(row.quantity));
+    const nextQty = window.prompt('Miktar (tam sayı):', String(Math.round(Number(row.quantity))));
     if (nextQty === null) return;
+    const parsedInt = Math.max(1, parseInt(nextQty.replace(/[^0-9]/g, ''), 10) || Math.round(Number(row.quantity)));
     const nextReason = window.prompt('Kullanım yeri / açıklama:', row.reason ?? '');
     if (nextReason === null) return;
     setMsg(null);
@@ -508,7 +576,7 @@ export default function MaterialRequestsPanel({
         .from('material_requests')
         .update({
           item_name: nextName.trim(),
-          quantity: Math.max(0.01, Number(nextQty) || row.quantity),
+          quantity: parsedInt,
           reason: nextReason.trim() || null,
         })
         .eq('id', row.id);
@@ -536,6 +604,8 @@ export default function MaterialRequestsPanel({
     }
   }
 
+  const filledCount = lines.filter((l) => l.item_name.trim().length > 0).length;
+
   return (
     <div className="space-y-5">
       {msg && (
@@ -550,92 +620,145 @@ export default function MaterialRequestsPanel({
         </div>
       )}
 
-      {/* 1. Yeni Malzeme Talebi Formu */}
+      {/* 1. Tek Satırda Hızlı & Çoklu Satır Eklemeli Malzeme Talebi Formu */}
       <form
-        onSubmit={handleCreateRequest}
+        onSubmit={handleCreateBatchRequests}
         className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
       >
-        <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-navy">
-          <ClipboardList className="h-4 w-4" />
-          Yeni Malzeme / Satın Alma Talebi Aç
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <select
-            value={linkedItemId}
-            onChange={(e) => handleSelectInventoryItem(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-xs font-semibold text-navy sm:col-span-2"
-          >
-            <option value="">Stoktan Seç (veya aşağıya serbest malzeme yaz)</option>
-            {inventoryItems.map((i) => (
-              <option key={i.id} value={i.id}>
-                {i.code} – {i.name} (Mevcut: {i.current_stock} {i.unit})
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            required
-            placeholder="Malzeme Adı *"
-            value={itemName}
-            onChange={(e) => setItemName(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-xs font-bold"
-          />
-          <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value as InventoryLiteItem['category'])}
-            className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-xs"
-          >
-            {Object.entries(CAT_LABELS).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </select>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-navy">
+            <ClipboardList className="h-4 w-4" />
+            Yeni Malzeme / Satın Alma Talebi (Çoklu Satır)
+          </div>
+          <span className="text-[11px] font-semibold text-slate-400">
+            Miktar yalnızca tam sayıdır · Birden fazla kalemi aynı anda ekleyebilirsiniz
+          </span>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <input
-            type="number"
-            step="0.01"
-            min="0.01"
-            required
-            placeholder="Miktar *"
-            value={quantity}
-            onChange={(e) => setQuantity(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-xs font-bold"
-          />
-          <input
-            type="text"
-            placeholder="Birim (Adet, Metre...)"
-            value={unit}
-            onChange={(e) => setUnit(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-xs"
-          />
-          <select
-            value={urgency}
-            onChange={(e) => setUrgency(e.target.value as 'normal' | 'urgent')}
-            className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-xs font-bold"
-          >
-            <option value="normal">Öncelik: Normal</option>
-            <option value="urgent">Öncelik: ACİL</option>
-          </select>
-          <input
-            type="text"
-            placeholder="Kullanım yeri / ekipman / açıklama"
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-xs lg:col-span-2"
-          />
+        {/* Stok kalemleri otomatik tamamlama listesi */}
+        <datalist id="inventory-suggestions">
+          {inventoryItems.map((i) => (
+            <option key={i.id} value={i.name}>
+              {i.code} (Mevcut: {i.current_stock} {i.unit})
+            </option>
+          ))}
+        </datalist>
+
+        {/* Sütun Başlıkları (masaüstü) */}
+        <div className="hidden grid-cols-12 gap-2 px-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 lg:grid">
+          <div className="col-span-4">Malzeme Adı *</div>
+          <div className="col-span-1">Miktar *</div>
+          <div className="col-span-2">Birim</div>
+          <div className="col-span-3">Kullanım Yeri / Ekipman</div>
+          <div className="col-span-1">Öncelik</div>
+          <div className="col-span-1 text-right">Satır</div>
         </div>
 
-        <div className="flex justify-end">
+        <div className="space-y-2">
+          {lines.map((line, idx) => (
+            <div
+              key={line.key}
+              className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200/80 bg-canvas/50 p-2 lg:grid-cols-12 lg:items-center lg:border-0 lg:bg-transparent lg:p-0"
+            >
+              <input
+                type="text"
+                list="inventory-suggestions"
+                required={idx === 0}
+                placeholder={`Malzeme adı (stoktan seçin veya yazın)...`}
+                value={line.item_name}
+                onChange={(e) => handleNameChange(line.key, e.target.value)}
+                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-xs font-bold text-navy lg:col-span-4"
+              />
+              <input
+                type="number"
+                inputMode="numeric"
+                step={1}
+                min={1}
+                required={Boolean(line.item_name.trim())}
+                placeholder="Miktar"
+                value={line.quantity}
+                onKeyDown={(e) => {
+                  if (e.key === '.' || e.key === ',' || e.key === 'e' || e.key === 'E' || e.key === '-') {
+                    e.preventDefault();
+                  }
+                }}
+                onChange={(e) => {
+                  const digitsOnly = e.target.value.replace(/[^0-9]/g, '');
+                  updateLine(line.key, { quantity: digitsOnly });
+                }}
+                onBlur={() => {
+                  const n = parseInt(line.quantity, 10);
+                  updateLine(line.key, { quantity: String(!n || n < 1 ? 1 : n) });
+                }}
+                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-xs font-extrabold text-navy tabular-nums lg:col-span-1"
+              />
+              <select
+                value={line.unit}
+                onChange={(e) => updateLine(line.key, { unit: e.target.value })}
+                className="rounded-xl border border-slate-200 bg-canvas px-2.5 py-2 text-xs font-semibold text-slate-700 lg:col-span-2"
+              >
+                {UNIT_OPTIONS.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                placeholder="Kullanım yeri (örn: Chiller-3, B2 Otopark)"
+                value={line.reason}
+                onChange={(e) => updateLine(line.key, { reason: e.target.value })}
+                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-xs text-slate-700 lg:col-span-3"
+              />
+              <select
+                value={line.urgency}
+                onChange={(e) =>
+                  updateLine(line.key, { urgency: e.target.value as 'normal' | 'urgent' })
+                }
+                className={`rounded-xl border px-2 py-2 text-xs font-bold lg:col-span-1 ${
+                  line.urgency === 'urgent'
+                    ? 'border-rose-300 bg-rose-50 text-rose-700'
+                    : 'border-slate-200 bg-canvas text-slate-700'
+                }`}
+              >
+                <option value="normal">Normal</option>
+                <option value="urgent">ACİL</option>
+              </select>
+              <div className="flex justify-end lg:col-span-1">
+                <button
+                  type="button"
+                  onClick={() => handleRemoveLine(line.key)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                  title="Satırı sil"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <button
+            type="button"
+            onClick={handleAddLine}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-navy/40 bg-navy-soft/40 px-3.5 py-2 text-xs font-extrabold text-navy hover:bg-navy-soft"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Satır Ekle
+          </button>
+
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || filledCount === 0}
             className="inline-flex items-center gap-1.5 rounded-xl bg-navy px-4 py-2 text-xs font-bold text-white hover:bg-navy-hover disabled:opacity-50"
           >
             <Plus className="h-4 w-4" />
-            {submitting ? 'Gönderiliyor...' : 'Malzeme Talebi Oluştur'}
+            {submitting
+              ? 'Gönderiliyor...'
+              : filledCount > 1
+                ? `${filledCount} Kalem Talep Oluştur`
+                : 'Malzeme Talebi Oluştur'}
           </button>
         </div>
       </form>
@@ -733,7 +856,7 @@ export default function MaterialRequestsPanel({
                   </th>
                   <th className="px-3 py-2.5">Talep / Malzeme</th>
                   <th className="px-3 py-2.5">Miktar</th>
-                  <th className="px-3 py-2.5">Talep Eden &amp; Not</th>
+                  <th className="px-3 py-2.5">Talep Eden &amp; Kullanım Yeri</th>
                   <th className="px-3 py-2.5">Durum</th>
                   <th className="px-3 py-2.5 text-right">İşlemler</th>
                 </tr>
@@ -763,11 +886,11 @@ export default function MaterialRequestsPanel({
                         </div>
                         <div className="text-[11px] text-slate-500">
                           {r.request_number}
-                          {r.item_code ? ` · ${r.item_code}` : ''} · {CAT_LABELS[r.category] ?? r.category}
+                          {r.item_code ? ` · ${r.item_code}` : ''}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 font-extrabold text-slate-800">
-                        {r.quantity} {r.unit}
+                      <td className="px-3 py-2.5 font-extrabold text-slate-800 tabular-nums">
+                        {Math.round(Number(r.quantity))} {r.unit}
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="font-semibold text-slate-700">

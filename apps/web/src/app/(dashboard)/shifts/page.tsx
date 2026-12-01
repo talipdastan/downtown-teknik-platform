@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -11,9 +11,12 @@ import {
   CheckCheck,
   CheckCircle2,
   Eye,
+  Lock,
   Pencil,
   Plus,
+  Search,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import { createClient } from '@/core/supabase/client';
@@ -70,13 +73,28 @@ const BRANCH_LABELS: Record<ShiftRow['branch_group'], string> = {
   all: 'TÜM TEKNİK EKİP',
 };
 
+function toLocalIsoDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getPastDateIso(daysAgo: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  return toLocalIsoDate(d);
+}
+
 export default function ShiftHandoversPage() {
   const { profile } = useDashboardAuth();
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<'roster' | 'handover'>('roster');
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const [shiftDate, setShiftDate] = useState(() => new Date().toISOString().slice(0, 10));
+  // Filtreler: Varsayılan Son 7 Gün (1 Hafta) + Tarih Seç + Geçmiş İşlerde Arama
+  const [rangeMode, setRangeMode] = useState<'week' | 'today' | 'date'>('week');
+  const [filterDate, setFilterDate] = useState<string>(() => toLocalIsoDate(new Date()));
+  const [searchQuery, setSearchQuery] = useState<string>('');
+
+  const [shiftDate, setShiftDate] = useState(() => toLocalIsoDate(new Date()));
   const [shiftType, setShiftType] = useState<ShiftRow['shift_type']>('morning');
   const [branchGroup, setBranchGroup] = useState<'' | 'electrical' | 'mechanical' | 'all'>('');
   const [completedWork, setCompletedWork] = useState('');
@@ -94,19 +112,115 @@ export default function ShiftHandoversPage() {
   const [savingEdit, setSavingEdit] = useState(false);
 
   const isAdmin = profile?.role === 'system_admin';
+  const canOverrideShift = isAdmin || profile?.role === 'technical_manager';
+  const trimmedSearch = searchQuery.trim();
 
-  const { data: rows = [], isLoading: loading } = useQuery({
-    queryKey: ['cmms', 'shifts'],
+  // Giriş yapan personelin bugünkü aktif vardiyasını kontrol et
+  const { data: myShiftGuard } = useQuery({
+    queryKey: ['cmms', 'my-active-shift', profile?.id],
+    enabled: Boolean(profile?.id) && !canOverrideShift,
+    staleTime: 60 * 1000,
     queryFn: async () => {
       const supabase = createClient();
-      const { data, error } = await supabase
+      const { data: staff } = await supabase
+        .from('shift_staff')
+        .select('id, branch_group')
+        .eq('profile_id', profile!.id)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (!staff) return { allowed: true, lockedType: null as ShiftRow['shift_type'] | null, reason: '' };
+
+      const todayIso = toLocalIsoDate(new Date());
+      const { data: sched } = await supabase
+        .from('shift_schedules')
+        .select('shift_date, shift_code, is_night_on_call')
+        .eq('staff_id', staff.id)
+        .eq('shift_date', todayIso)
+        .maybeSingle();
+
+      const now = new Date();
+      const mins = now.getHours() * 60 + now.getMinutes();
+
+      if (mins >= 1410 && sched?.is_night_on_call) {
+        return { allowed: true, lockedType: 'night' as const, reason: '' };
+      }
+      if (!sched) {
+        return {
+          allowed: false,
+          lockedType: null,
+          reason: `Bugün (${formatDate(todayIso)}) vardiya çizelgenizde aktif görev bulunmuyor.`,
+        };
+      }
+      if (sched.shift_code === 'HT' || sched.shift_code === 'YI' || sched.shift_code === 'R') {
+        return {
+          allowed: false,
+          lockedType: null,
+          reason: `Bugün izinli/raporlu (${sched.shift_code}) göründüğünüz için vardiya devri yapamazsınız.`,
+        };
+      }
+      if (sched.shift_code === 'S') {
+        if (mins < 7 * 60 + 30) {
+          return {
+            allowed: false,
+            lockedType: 'morning' as const,
+            reason: 'Bugün Sabah Vardiyasındasınız (07:30 - 15:30). Vardiyanız başlamadan devir yapılamaz.',
+          };
+        }
+        if (mins > 16 * 60) {
+          return {
+            allowed: false,
+            lockedType: 'morning' as const,
+            reason: 'Sabah vardiyası (07:30 - 15:30) devir süresi dolmuştur (en geç 16:00).',
+          };
+        }
+        return { allowed: true, lockedType: 'morning' as const, reason: '' };
+      }
+      if (sched.shift_code === 'A') {
+        if (mins < 15 * 60 + 30) {
+          return {
+            allowed: false,
+            lockedType: 'evening' as const,
+            reason: 'Bugün Akşam Vardiyasındasınız (15:30 - 23:30). Vardiyanız 15:30 itibarıyla başlamadan devir yapılamaz.',
+          };
+        }
+        return { allowed: true, lockedType: 'evening' as const, reason: '' };
+      }
+      return { allowed: false, lockedType: null, reason: 'Aktif vardiyada olmadığınız için devir yapılamaz.' };
+    },
+  });
+
+  const canSubmitHandover = canOverrideShift || (myShiftGuard?.allowed ?? true);
+
+  const { data: rows = [], isLoading: loading } = useQuery({
+    queryKey: ['cmms', 'shifts', rangeMode, filterDate, trimmedSearch],
+    queryFn: async () => {
+      const supabase = createClient();
+      let query = supabase
         .from('shift_handovers')
         .select(
           'id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, incoming_notes, status, handed_over_at, accepted_at, open_critical_snapshot, energy_alerts_snapshot, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), incoming:profiles!shift_handovers_incoming_user_id_fkey(full_name), departments(name), shift_handover_reads(user_id, read_at, profiles(full_name))'
-        )
+        );
+
+      if (trimmedSearch.length >= 2) {
+        // Arşiv araması: 7 gün sınırını kaldırıp tüm geçmiş işlerde ara
+        const esc = trimmedSearch.replace(/[%_,()]/g, ' ').trim();
+        query = query.or(
+          `completed_work.ilike.%${esc}%,pending_work.ilike.%${esc}%,important_notes.ilike.%${esc}%,summary_notes.ilike.%${esc}%`
+        );
+      } else if (rangeMode === 'today') {
+        query = query.eq('shift_date', toLocalIsoDate(new Date()));
+      } else if (rangeMode === 'date' && filterDate) {
+        query = query.eq('shift_date', filterDate);
+      } else {
+        // Varsayılan: Son 1 Hafta (7 Gün)
+        query = query.gte('shift_date', getPastDateIso(6));
+      }
+
+      const { data, error } = await query
         .order('shift_date', { ascending: false })
         .order('handed_over_at', { ascending: false })
-        .limit(50);
+        .limit(100);
       if (error) throw error;
       return (data as unknown as ShiftRow[]) ?? [];
     },
@@ -118,6 +232,7 @@ export default function ShiftHandoversPage() {
 
   async function handleCreateHandover(e: React.FormEvent) {
     e.preventDefault();
+    if (!canSubmitHandover) return;
     if (!completedWork.trim() && !pendingWork.trim() && !importantNotes.trim()) {
       setMsg({ type: 'err', text: 'En az bir alan (Yapılan İşler, Devam Edilecek İşler veya Not) doldurulmalıdır.' });
       return;
@@ -127,8 +242,8 @@ export default function ShiftHandoversPage() {
     try {
       const supabase = createClient();
       const { error } = await supabase.rpc('rpc_create_shift_handover', {
-        p_shift_date: shiftDate,
-        p_shift_type: shiftType,
+        p_shift_date: canOverrideShift ? shiftDate : toLocalIsoDate(new Date()),
+        p_shift_type: canOverrideShift ? shiftType : (myShiftGuard?.lockedType ?? shiftType),
         p_department_id: profile?.department_id ?? null,
         p_summary_notes: null,
         p_branch_group: branchGroup || null,
@@ -139,12 +254,15 @@ export default function ShiftHandoversPage() {
       if (error) throw error;
       setMsg({
         type: 'ok',
-        text: 'Vardiya notları onay beklemeden kaydedildi ve bir sonraki vardiyadaki branş ekibine bildirim olarak iletildi.',
+        text: 'Vardiya notları kaydedildi ve bir sonraki vardiyadaki branş ekibine bildirim olarak iletildi.',
       });
       setCompletedWork('');
       setPendingWork('');
       setImportantNotes('');
-      await loadAll();
+      await Promise.all([
+        loadAll(),
+        queryClient.invalidateQueries({ queryKey: ['home', 'dashboard-summary'] }),
+      ]);
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Vardiya devri oluşturulamadı.' });
     } finally {
@@ -236,6 +354,13 @@ export default function ShiftHandoversPage() {
     }
   }
 
+  const activeRangeLabel = useMemo(() => {
+    if (trimmedSearch.length >= 2) return `Tüm Arşivde "${trimmedSearch}" Arama Sonuçları`;
+    if (rangeMode === 'today') return 'Bugünün Vardiya Raporları';
+    if (rangeMode === 'date') return `${formatDate(filterDate)} Tarihli Vardiya Raporu`;
+    return 'Son 7 Gün (1 Haftalık) Vardiya Raporları';
+  }, [trimmedSearch, rangeMode, filterDate]);
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -249,7 +374,7 @@ export default function ShiftHandoversPage() {
           <p className="mt-1 text-sm text-slate-500">
             {activeTab === 'roster'
               ? 'Personel haftalık izin günlerini seçip aylık vardiya listesini otomatik oluşturun; Android ana ekranda anlık yayınlanır.'
-              : 'Onay beklemeden yapılan işler ve devam edilecek işleri yazın; bir sonraki vardiyadaki kendi branş ekibine otomatik bildirim gider.'}
+              : 'Aktif vardiyadaki personel devir notunu iletir; 15:30 vardiyası bir gün sonraki 07:30 sabah vardiyasına otomatik bildirim düşer.'}
           </p>
         </div>
 
@@ -302,35 +427,45 @@ export default function ShiftHandoversPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-navy">
                 <BookOpen className="h-4 w-4" />
-                Vardiya Devir Notu İlet (Onaysız · Otomatik Bildirim)
+                Vardiya Devir Notu İlet
               </div>
               <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
                 <BellRing className="h-3 w-3" />
-                Sonraki vardiyadaki branş ekibine anında bildirim gider
+                Sabah → Aynı Gün 15:30 · Akşam → Ertesi Gün 07:30
               </span>
             </div>
+
+            {!canSubmitHandover && myShiftGuard?.reason && (
+              <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-extrabold text-amber-900">
+                <Lock className="h-4 w-4 shrink-0" />
+                <span>{myShiftGuard.reason}</span>
+              </div>
+            )}
 
             <div className="grid gap-3 sm:grid-cols-3">
               <input
                 type="date"
                 required
-                value={shiftDate}
+                disabled={!canOverrideShift}
+                value={canOverrideShift ? shiftDate : toLocalIsoDate(new Date())}
                 onChange={(e) => setShiftDate(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm"
+                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm disabled:opacity-70"
               />
               <select
-                value={shiftType}
+                disabled={!canOverrideShift}
+                value={canOverrideShift ? shiftType : (myShiftGuard?.lockedType ?? shiftType)}
                 onChange={(e) => setShiftType(e.target.value as ShiftRow['shift_type'])}
-                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm"
+                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm disabled:opacity-70"
               >
                 <option value="morning">Sabah Vardiyası (07:30 - 15:30)</option>
                 <option value="evening">Akşam Vardiyası (15:30 - 23:30)</option>
                 <option value="night">Gece Vardiyası (23:30 - 07:30)</option>
               </select>
               <select
+                disabled={!canSubmitHandover}
                 value={branchGroup}
                 onChange={(e) => setBranchGroup(e.target.value as '' | 'electrical' | 'mechanical' | 'all')}
-                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-semibold text-navy"
+                className="rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-semibold text-navy disabled:opacity-60"
               >
                 <option value="">Branş: Otomatik (Kendi Branşım)</option>
                 <option value="electrical">Elektrik Ekibine İlet</option>
@@ -346,10 +481,11 @@ export default function ShiftHandoversPage() {
                 </label>
                 <textarea
                   rows={3}
+                  disabled={!canSubmitHandover}
                   placeholder="Bu vardiyada tamamlanan arızalar, bakımlar, kontroller..."
                   value={completedWork}
                   onChange={(e) => setCompletedWork(e.target.value)}
-                  className="w-full rounded-xl border border-emerald-200 bg-emerald-50/30 px-3 py-2 text-sm"
+                  className="w-full rounded-xl border border-emerald-200 bg-emerald-50/30 px-3 py-2 text-sm disabled:opacity-60"
                 />
               </div>
               <div>
@@ -358,10 +494,11 @@ export default function ShiftHandoversPage() {
                 </label>
                 <textarea
                   rows={3}
+                  disabled={!canSubmitHandover}
                   placeholder="Yarım kalan işler, takip edilmesi gereken arızalar, parça bekleyenler..."
                   value={pendingWork}
                   onChange={(e) => setPendingWork(e.target.value)}
-                  className="w-full rounded-xl border border-amber-200 bg-amber-50/40 px-3 py-2 text-sm"
+                  className="w-full rounded-xl border border-amber-200 bg-amber-50/40 px-3 py-2 text-sm disabled:opacity-60"
                 />
               </div>
             </div>
@@ -372,17 +509,18 @@ export default function ShiftHandoversPage() {
               </label>
               <textarea
                 rows={2}
+                disabled={!canSubmitHandover}
                 placeholder="Özel dikkat gerektiren cihazlar, taşeron girişi, sayaç/alarm notları..."
                 value={importantNotes}
                 onChange={(e) => setImportantNotes(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm disabled:opacity-60"
               />
             </div>
 
             <div className="flex justify-end">
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || !canSubmitHandover}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-navy px-4 py-2 text-xs font-bold text-white hover:bg-navy-hover disabled:opacity-50"
               >
                 <Plus className="h-4 w-4" />
@@ -390,6 +528,80 @@ export default function ShiftHandoversPage() {
               </button>
             </div>
           </form>
+
+          {/* 1 Haftalık Görünüm · Tarih Seçici · Geçmiş İşlerde Arşiv Arama Çubuğu */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRangeMode('week');
+                    setSearchQuery('');
+                  }}
+                  className={`rounded-full px-3 py-1.5 text-xs font-bold transition ${
+                    rangeMode === 'week' && !trimmedSearch
+                      ? 'bg-navy text-white'
+                      : 'border border-slate-200 bg-canvas text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Son 7 Gün (1 Hafta)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRangeMode('today');
+                    setSearchQuery('');
+                  }}
+                  className={`rounded-full px-3 py-1.5 text-xs font-bold transition ${
+                    rangeMode === 'today' && !trimmedSearch
+                      ? 'bg-navy text-white'
+                      : 'border border-slate-200 bg-canvas text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Bugün
+                </button>
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-canvas px-2.5 py-1">
+                  <CalendarDays className="h-3.5 w-3.5 text-navy" />
+                  <span className="text-[11px] font-bold text-slate-600">Tarih Raporu:</span>
+                  <input
+                    type="date"
+                    value={filterDate}
+                    onChange={(e) => {
+                      setFilterDate(e.target.value);
+                      setRangeMode('date');
+                      setSearchQuery('');
+                    }}
+                    className="bg-transparent text-xs font-bold text-navy focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="relative w-full sm:w-80">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Geçmiş işlerde ara (örn: pompa, chiller)..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-canvas py-2 pl-8 pr-8 text-xs font-medium text-slate-800 focus:border-navy focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700"
+                    title="Aramayı temizle"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="mt-2 text-[11px] font-bold text-slate-500">
+              {activeRangeLabel} · <strong className="text-navy">{rows.length}</strong> kayıt
+            </div>
+          </div>
 
           {/* Kayıt Listesi */}
           <div className="space-y-3">
@@ -399,7 +611,9 @@ export default function ShiftHandoversPage() {
               </div>
             ) : rows.length === 0 ? (
               <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-400">
-                Henüz vardiya devir kaydı oluşturulmadı.
+                {trimmedSearch
+                  ? `"${trimmedSearch}" aramasıyla eşleşen geçmiş vardiya kaydı bulunamadı.`
+                  : 'Seçilen tarih aralığında vardiya devir kaydı bulunmuyor.'}
               </div>
             ) : (
               rows.map((r) => {
