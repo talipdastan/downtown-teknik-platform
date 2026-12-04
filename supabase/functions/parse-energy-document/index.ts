@@ -8,11 +8,40 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB üst sınır
+const MAX_BASE64_LENGTH = Math.ceil((MAX_PDF_BYTES * 4) / 3) + 1024;
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get('Origin') || '';
+  const allowedRaw =
+    Deno.env.get('ALLOWED_ORIGINS') ||
+    'http://10.16.19.19,http://localhost:3000,http://127.0.0.1:3000';
+  const allowedList = allowedRaw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowOrigin =
+    origin && allowedList.includes(origin) ? origin : allowedList[0] || 'http://10.16.19.19';
+
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Vary': 'Origin',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  };
+}
+
+function isPdfMagicBytes(bytes: Uint8Array): boolean {
+  // %PDF- (0x25 0x50 0x44 0x46 0x2D)
+  return (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d
+  );
+}
 
 interface MeterFilterHint {
   name: string;
@@ -41,10 +70,10 @@ const FALLBACK_MODELS = [
   'gemini-2.5-flash',
 ];
 
-function jsonResponse(body: unknown, status = 200) {
+function jsonResponse(body: unknown, status = 200, cors: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: { ...cors, 'Content-Type': 'application/json' },
   });
 }
 
@@ -158,11 +187,12 @@ function extractJsonArray(rawText: string): unknown[] {
 }
 
 Deno.serve(async (req: Request) => {
+  const cors = buildCorsHeaders(req);
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response('ok', { headers: cors });
   }
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Method not allowed' }, 405);
+    return jsonResponse({ error: 'Method not allowed' }, 405, cors);
   }
 
   try {
@@ -172,13 +202,13 @@ Deno.serve(async (req: Request) => {
     const authHeader = req.headers.get('Authorization');
 
     if (!supabaseUrl || !supabaseAnonKey) {
-      return jsonResponse({ error: 'Sunucu Supabase yapılandırması eksik.' }, 500);
+      return jsonResponse({ error: 'Sunucu Supabase yapılandırması eksik.' }, 500, cors);
     }
     if (!authHeader) {
-      return jsonResponse({ error: 'Yetkilendirme başlığı eksik.' }, 401);
+      return jsonResponse({ error: 'Yetkilendirme başlığı eksik.' }, 401, cors);
     }
     if (!geminiApiKey) {
-      return jsonResponse({ error: 'Sunucuda GEMINI_API_KEY tanımlı değil.' }, 500);
+      return jsonResponse({ error: 'Sunucuda GEMINI_API_KEY tanımlı değil.' }, 500, cors);
     }
 
     const userClient = createClient(supabaseUrl, supabaseAnonKey, {
@@ -187,7 +217,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: userData, error: userErr } = await userClient.auth.getUser();
     if (userErr || !userData.user) {
-      return jsonResponse({ error: 'Geçersiz oturum.' }, 401);
+      return jsonResponse({ error: 'Geçersiz oturum.' }, 401, cors);
     }
 
     const { data: canManage, error: permErr } = await userClient.rpc('has_module_permission', {
@@ -195,19 +225,35 @@ Deno.serve(async (req: Request) => {
       p_permission: 'manage',
     });
     if (permErr || canManage !== true) {
-      return jsonResponse({ error: 'Erişim engellendi: Enerji yönetim yetkiniz yok.' }, 403);
+      return jsonResponse({ error: 'Erişim engellendi: Enerji yönetim yetkiniz yok.' }, 403, cors);
     }
 
-    const body = (await req.json()) as ParseRequest;
+    let body: ParseRequest;
+    try {
+      body = (await req.json()) as ParseRequest;
+    } catch {
+      return jsonResponse({ error: 'Geçersiz JSON istek gövdesi.' }, 400, cors);
+    }
+
     let pdfBytes: Uint8Array | null = null;
     let base64Data = body.pdfBase64?.trim() ?? '';
 
+    if (base64Data.length > MAX_BASE64_LENGTH) {
+      return jsonResponse({ error: 'PDF boyutu 15 MB üst sınırını aşıyor.' }, 413, cors);
+    }
+
     if (!base64Data && body.storagePath) {
+      if (body.storagePath.includes('..') || body.storagePath.startsWith('/')) {
+        return jsonResponse({ error: 'Geçersiz dosya yolu.' }, 400, cors);
+      }
       const { data: fileBlob, error: dlErr } = await userClient.storage
         .from('energy-documents')
         .download(body.storagePath);
       if (dlErr || !fileBlob) {
-        return jsonResponse({ error: 'Storage üzerinden PDF indirilemedi.' }, 400);
+        return jsonResponse({ error: 'Storage üzerinden PDF indirilemedi.' }, 400, cors);
+      }
+      if (fileBlob.size > MAX_PDF_BYTES) {
+        return jsonResponse({ error: 'PDF boyutu 15 MB üst sınırını aşıyor.' }, 413, cors);
       }
       pdfBytes = new Uint8Array(await fileBlob.arrayBuffer());
       base64Data = uint8ArrayToBase64(pdfBytes);
@@ -216,7 +262,13 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!pdfBytes || pdfBytes.length === 0) {
-      return jsonResponse({ error: 'PDF verisi boş.' }, 400);
+      return jsonResponse({ error: 'PDF verisi boş.' }, 400, cors);
+    }
+    if (pdfBytes.length > MAX_PDF_BYTES) {
+      return jsonResponse({ error: 'PDF boyutu 15 MB üst sınırını aşıyor.' }, 413, cors);
+    }
+    if (!isPdfMagicBytes(pdfBytes)) {
+      return jsonResponse({ error: 'Yalnızca geçerli PDF (%PDF-) dosyaları kabul edilir.' }, 400, cors);
     }
 
     const prompt =
@@ -230,7 +282,7 @@ Deno.serve(async (req: Request) => {
       ? { fileData: { mimeType: 'application/pdf', fileUri: uploadedUri } }
       : { inlineData: { mimeType: 'application/pdf', data: base64Data } };
 
-    let lastError = 'Gemini API yanıt vermedi.';
+    let lastStatus = 502;
     for (const model of FALLBACK_MODELS) {
       const genConfig: Record<string, unknown> = {
         temperature: 0.0,
@@ -254,26 +306,33 @@ Deno.serve(async (req: Request) => {
       );
 
       if (!resp.ok) {
-        lastError = `HTTP ${resp.status}: ${await resp.text()}`;
+        lastStatus = resp.status;
+        console.error(`[parse-energy-document] ${model} failed with HTTP ${resp.status}`);
         continue;
       }
 
       const data = await resp.json();
       const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!text || typeof text !== 'string') {
-        lastError = 'Model boş içerik döndürdü.';
+        console.error(`[parse-energy-document] ${model} returned empty content`);
         continue;
       }
 
       const items = extractJsonArray(text);
-      return jsonResponse({ items, modelUsed: model });
+      return jsonResponse({ items, modelUsed: model }, 200, cors);
     }
 
-    return jsonResponse({ error: `PDF analiz edilemedi: ${lastError}` }, 502);
-  } catch (err) {
     return jsonResponse(
-      { error: err instanceof Error ? err.message : String(err) },
-      500
+      { error: `PDF analiz servisi yanıt vermedi (kod: ${lastStatus}).` },
+      502,
+      cors
+    );
+  } catch (err) {
+    console.error('[parse-energy-document] unhandled error:', err instanceof Error ? err.message : String(err));
+    return jsonResponse(
+      { error: 'PDF analiz işlemi sırasında beklenmeyen bir sunucu hatası oluştu.' },
+      500,
+      cors
     );
   }
 });

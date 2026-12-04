@@ -79,6 +79,15 @@ async function getGoogleAccessToken(clientEmail: string, privateKeyPem: string):
   return tokenData.access_token as string;
 }
 
+function constantTimeEquals(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 Deno.serve(async (req: Request) => {
   try {
     if (req.method !== 'POST') {
@@ -91,17 +100,29 @@ Deno.serve(async (req: Request) => {
       return new Response(JSON.stringify({ error: 'Sunucu Supabase ortam değişkenleri eksik.' }), { status: 500 });
     }
 
-    const webhookSecret = Deno.env.get('PUSH_WEBHOOK_SECRET') || '';
-    if (webhookSecret) {
-      const providedSecret = req.headers.get('x-webhook-secret') || '';
-      const authHeader = req.headers.get('authorization') || '';
-      const isServiceRole = authHeader === `Bearer ${serviceRoleKey}`;
-      if (providedSecret !== webhookSecret && !isServiceRole) {
-        return new Response(JSON.stringify({ error: 'Yetkisiz webhook isteği.' }), { status: 401 });
-      }
+    // Fail-closed kimlik doğrulama: PUSH_WEBHOOK_SECRET boş olsa bile yalnızca
+    // geçerli webhook sırrı VEYA service_role Bearer anahtarı kabul edilir.
+    const webhookSecret = (Deno.env.get('PUSH_WEBHOOK_SECRET') || '').trim();
+    const providedSecret = (req.headers.get('x-webhook-secret') || '').trim();
+    const authHeader = (req.headers.get('authorization') || '').trim();
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+    const secretMatch = webhookSecret.length > 0 && constantTimeEquals(providedSecret, webhookSecret);
+    const serviceRoleMatch = bearerToken.length > 0 && constantTimeEquals(bearerToken, serviceRoleKey);
+    if (!secretMatch && !serviceRoleMatch) {
+      return new Response(JSON.stringify({ error: 'Yetkisiz webhook isteği.' }), { status: 401 });
     }
 
-    const payload = (await req.json()) as WebhookPayload;
+    const rawBody = await req.text();
+    if (rawBody.length > 65536) {
+      return new Response(JSON.stringify({ error: 'İstek boyutu sınırı aşıldı.' }), { status: 413 });
+    }
+    let payload: WebhookPayload;
+    try {
+      payload = JSON.parse(rawBody) as WebhookPayload;
+    } catch {
+      return new Response(JSON.stringify({ error: 'Geçersiz JSON gövdesi.' }), { status: 400 });
+    }
     const notification = payload.record;
     if (!notification?.user_id || !notification?.title) {
       return new Response(JSON.stringify({ error: 'Geçersiz bildirim verisi.' }), { status: 400 });
