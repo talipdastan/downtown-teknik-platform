@@ -13,7 +13,15 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { createClient } from '@/core/supabase/client';
+import {
+  completeMaintenanceExecution,
+  createMaintenancePlan,
+  deleteMaintenanceExecution,
+  deleteMaintenancePlan,
+  fetchMaintenanceData,
+  updateMaintenanceExecutionNotes,
+  updateMaintenancePlan,
+} from '@/features/maintenance/queries';
 import { formatDate, formatDateTime } from '@/core/constants';
 import { useDashboardAuth } from '@/core/DashboardContext';
 import { hasModulePermission } from '@/core/permissions';
@@ -135,29 +143,8 @@ export default function MaintenancePage() {
 
   const { data: pageData, isLoading: loading } = useQuery({
     queryKey: ['cmms', 'maintenance'],
-    queryFn: async () => {
-      const supabase = createClient();
-      const [pRes, eRes, eqRes, dRes] = await Promise.all([
-        supabase
-          .from('maintenance_plans')
-          .select('id, equipment_id, department_id, title, frequency, checklist, next_due_date, last_performed_at, status, equipments(code, name), departments(name)')
-          .order('next_due_date', { ascending: true }),
-        supabase
-          .from('maintenance_executions')
-          .select('id, plan_id, performed_by, performed_at, overall_status, notes, created_ticket_id, maintenance_plans(title), equipments(code, name), profiles(full_name)')
-          .order('performed_at', { ascending: false })
-          .limit(50),
-        supabase.from('equipments').select('id, code, name').eq('is_active', true).order('name').limit(300),
-        supabase.from('departments').select('id, name').eq('is_active', true).order('name'),
-      ]);
-      if (pRes.error) throw pRes.error;
-      return {
-        plans: (pRes.data as unknown as PlanRow[]) ?? [],
-        executions: (eRes.data as unknown as ExecutionRow[]) ?? [],
-        equipments: (eqRes.data as OptionItem[]) ?? [],
-        departments: (dRes.data as OptionItem[]) ?? [],
-      };
-    },
+    queryFn: () =>
+      fetchMaintenanceData<PlanRow, ExecutionRow, OptionItem>(),
   });
 
   const plans = useMemo(() => pageData?.plans ?? [], [pageData]);
@@ -184,12 +171,10 @@ export default function MaintenancePage() {
     if (newDate === null || !newDate.trim()) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from('maintenance_plans')
-        .update({ title: newTitle.trim(), next_due_date: newDate.trim() })
-        .eq('id', p.id);
-      if (error) throw error;
+      await updateMaintenancePlan(p.id, {
+        title: newTitle.trim(),
+        next_due_date: newDate.trim(),
+      });
       setMsg({ type: 'ok', text: 'Bakım planı güncellendi.' });
       await loadAll();
     } catch (err) {
@@ -202,9 +187,7 @@ export default function MaintenancePage() {
     if (!window.confirm('Bu bakım planı kalıcı olarak silinsin mi?')) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('maintenance_plans').delete().eq('id', id);
-      if (error) throw error;
+      await deleteMaintenancePlan(id);
       setMsg({ type: 'ok', text: 'Bakım planı silindi.' });
       await loadAll();
     } catch (err) {
@@ -217,12 +200,7 @@ export default function MaintenancePage() {
     if (nextNotes === null) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from('maintenance_executions')
-        .update({ notes: nextNotes.trim() || null })
-        .eq('id', ex.id);
-      if (error) throw error;
+      await updateMaintenanceExecutionNotes(ex.id, nextNotes.trim() || null);
       setMsg({ type: 'ok', text: 'Bakım icra kaydı güncellendi.' });
       await loadAll();
     } catch (err) {
@@ -235,9 +213,7 @@ export default function MaintenancePage() {
     if (!window.confirm('Bu bakım icra kaydı kalıcı olarak silinsin mi?')) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('maintenance_executions').delete().eq('id', id);
-      if (error) throw error;
+      await deleteMaintenanceExecution(id);
       setMsg({ type: 'ok', text: 'Bakım icra kaydı silindi.' });
       await loadAll();
     } catch (err) {
@@ -251,13 +227,12 @@ export default function MaintenancePage() {
     setSaving(true);
     setMsg(null);
     try {
-      const supabase = createClient();
       const checklist = checklistText
         .split('\n')
         .map((l) => l.trim())
         .filter(Boolean)
         .map((label) => ({ label }));
-      const { error } = await supabase.from('maintenance_plans').insert({
+      await createMaintenancePlan({
         title: title.trim(),
         equipment_id: equipmentId,
         department_id: departmentId || null,
@@ -267,7 +242,6 @@ export default function MaintenancePage() {
         status: nextDueDate <= todayIso ? 'due' : 'scheduled',
         created_by: profile?.id ?? null,
       });
-      if (error) throw error;
       setMsg({ type: 'ok', text: 'Planlı bakım & kontrol listesi oluşturuldu.' });
       setShowNew(false);
       setTitle('');
@@ -295,15 +269,13 @@ export default function MaintenancePage() {
     setSubmittingExec(true);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { data, error } = await supabase.rpc('rpc_complete_maintenance_execution', {
-        p_plan_id: execPlan.id,
-        p_checklist_results: execItems,
-        p_notes: execNotes.trim() || null,
-        p_create_ticket_on_issue: autoTicket,
+      const data = await completeMaintenanceExecution({
+        planId: execPlan.id,
+        checklistResults: execItems,
+        notes: execNotes.trim() || null,
+        createTicketOnIssue: autoTicket,
       });
-      if (error) throw error;
-      const createdTicketId = (data as { created_ticket_id?: string | null } | null)?.created_ticket_id;
+      const createdTicketId = data?.created_ticket_id;
       setMsg({
         type: 'ok',
         text: createdTicketId

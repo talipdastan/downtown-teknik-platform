@@ -3,12 +3,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../auth/auth_provider.dart';
-import '../network/api_client.dart';
+import '../data/core_repositories.dart';
 import '../theme/app_theme.dart';
 import '../utils/error_utils.dart';
 import '../widgets/common_widgets.dart';
 import 'material_request_form_screen.dart';
 import 'shift_handover_form_screen.dart';
+
+const _cmmsRepo = CmmsHubRepository();
 
 /// Mobil Kurumsal CMMS Merkezi (Faz 3):
 /// 1) Planlı Bakım & Günlük Checklist (Uygun Değil -> Otomatik Arıza Kaydı)
@@ -95,15 +97,10 @@ class _MaintenanceChecklistTabState extends State<_MaintenanceChecklistTab> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final data = await Api.client
-          .from('maintenance_plans')
-          .select('id, title, frequency, checklist, next_due_date, status, equipments(code, name)')
-          .order('next_due_date', ascending: true);
+      final rows = await _cmmsRepo.fetchMaintenancePlans();
       if (mounted) {
         setState(() {
-          _plans = (data as List)
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
+          _plans = rows;
         });
       }
     } catch (e) {
@@ -210,14 +207,11 @@ class _MaintenanceChecklistTabState extends State<_MaintenanceChecklistTab> {
 
     if (confirmed != true) return;
     try {
-      await Api.client.rpc(
-        'rpc_complete_maintenance_execution',
-        params: {
-          'p_plan_id': plan['id'],
-          'p_checklist_results': items,
-          'p_notes': noteCtrl.text.trim().isEmpty ? null : noteCtrl.text.trim(),
-          'p_create_ticket_on_issue': autoTicket,
-        },
+      await _cmmsRepo.completeMaintenanceExecution(
+        planId: plan['id'].toString(),
+        checklistResults: items,
+        notes: noteCtrl.text.trim().isEmpty ? null : noteCtrl.text.trim(),
+        createTicketOnIssue: autoTicket,
       );
       if (mounted) {
         showAppSnack(context, 'Planlı bakım kontrolü kaydedildi.');
@@ -364,67 +358,28 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     setState(() => _loading = true);
     try {
       final profile = ref.read(authProvider).profile;
-      final q = _searchCtrl.text.trim();
-
-      var query = Api.client
-          .from('shift_handovers')
-          .select('id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, status, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), shift_handover_reads(user_id, read_at)');
-
-      if (q.length >= 2) {
-        final esc = q.replaceAll(RegExp(r'[%_,()]'), ' ').trim();
-        query = query.or(
-          'completed_work.ilike.%$esc%,pending_work.ilike.%$esc%,important_notes.ilike.%$esc%,summary_notes.ilike.%$esc%',
-        );
-      } else if (_selectedDate != null) {
-        query = query.eq('shift_date', _isoDate(_selectedDate!));
-      } else {
-        final weekAgo = DateTime.now().subtract(const Duration(days: 6));
-        query = query.gte('shift_date', _isoDate(weekAgo));
-      }
-
-      final data = await query
-          .order('shift_date', ascending: false)
-          .order('handed_over_at', ascending: false)
-          .limit(60);
+      final weekAgo = DateTime.now().subtract(const Duration(days: 6));
+      final rows = await _cmmsRepo.fetchShiftHandovers(
+        searchQuery: _searchCtrl.text,
+        exactDateIso: _selectedDate != null ? _isoDate(_selectedDate!) : null,
+        weekAgoIso: _isoDate(weekAgo),
+      );
 
       String branch = 'all';
       List<Map<String, dynamic>> scheds = [];
       if (profile != null) {
-        final staff = await Api.client
-            .from('shift_staff')
-            .select('id, branch_group')
-            .eq('profile_id', profile.id)
-            .eq('is_active', true)
-            .maybeSingle();
-        if (staff != null) {
-          branch = (staff['branch_group']?.toString() ?? 'all');
-          final twoDaysAgo = _isoDate(DateTime.now().subtract(const Duration(days: 2)));
-          final scData = await Api.client
-              .from('shift_schedules')
-              .select('shift_date, shift_code, is_night_on_call')
-              .eq('staff_id', staff['id'])
-              .gte('shift_date', twoDaysAgo);
-          scheds = (scData as List)
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
-        } else {
-          final dept = (profile.departmentName ?? '').toLowerCase();
-          if (dept.contains('elektrik')) {
-            branch = 'electrical';
-          } else if (dept.contains('mekanik') ||
-              dept.contains('havuz') ||
-              dept.contains('inşaat') ||
-              dept.contains('insaat')) {
-            branch = 'mechanical';
-          }
-        }
+        final ctx = await _cmmsRepo.fetchStaffShiftContext(
+          profile.id,
+          profile.departmentName,
+          _isoDate(DateTime.now().subtract(const Duration(days: 2))),
+        );
+        branch = ctx.branchGroup;
+        scheds = ctx.schedules;
       }
 
       if (mounted) {
         setState(() {
-          _rows = (data as List)
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
+          _rows = rows;
           _myBranchGroup = branch;
           _mySchedules = scheds;
         });
@@ -454,20 +409,15 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     );
     if (result == null) return;
     try {
-      await Api.client.rpc(
-        'rpc_create_shift_handover',
-        params: {
-          'p_shift_date': DateTime.now().toIso8601String().substring(0, 10),
-          'p_shift_type': result.shiftType,
-          'p_branch_group':
-              result.branchGroup.isEmpty ? null : result.branchGroup,
-          'p_completed_work':
-              result.completedWork.isEmpty ? null : result.completedWork,
-          'p_pending_work':
-              result.pendingWork.isEmpty ? null : result.pendingWork,
-          'p_important_notes':
-              result.importantNotes.isEmpty ? null : result.importantNotes,
-        },
+      await _cmmsRepo.createShiftHandover(
+        shiftDate: DateTime.now().toIso8601String().substring(0, 10),
+        shiftType: result.shiftType,
+        branchGroup: result.branchGroup.isEmpty ? null : result.branchGroup,
+        completedWork:
+            result.completedWork.isEmpty ? null : result.completedWork,
+        pendingWork: result.pendingWork.isEmpty ? null : result.pendingWork,
+        importantNotes:
+            result.importantNotes.isEmpty ? null : result.importantNotes,
       );
       if (mounted) {
         showAppSnack(
@@ -505,19 +455,19 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     if (summary.isEmpty) return;
 
     try {
-      await Api.client
-          .from('shift_handovers')
-          .update({
-            'shift_type': result.shiftType,
-            'completed_work':
-                result.completedWork.isEmpty ? null : result.completedWork,
-            'pending_work':
-                result.pendingWork.isEmpty ? null : result.pendingWork,
-            'important_notes':
-                result.importantNotes.isEmpty ? null : result.importantNotes,
-            'summary_notes': summary,
-          })
-          .eq('id', row['id'].toString());
+      await _cmmsRepo.updateShiftHandover(
+        row['id'].toString(),
+        {
+          'shift_type': result.shiftType,
+          'completed_work':
+              result.completedWork.isEmpty ? null : result.completedWork,
+          'pending_work':
+              result.pendingWork.isEmpty ? null : result.pendingWork,
+          'important_notes':
+              result.importantNotes.isEmpty ? null : result.importantNotes,
+          'summary_notes': summary,
+        },
+      );
       if (mounted) {
         showAppSnack(context, 'Vardiya devir kaydı güncellendi.');
         await _load();
@@ -531,10 +481,7 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     final uid = ref.read(authProvider).profile?.id;
     if (uid == null) return;
     try {
-      await Api.client.from('shift_handover_reads').upsert(
-        {'handover_id': handoverId, 'user_id': uid},
-        onConflict: 'handover_id,user_id',
-      );
+      await _cmmsRepo.markHandoverRead(handoverId, uid);
       if (mounted) {
         showAppSnack(context, 'Vardiya devri okundu olarak işaretlendi.');
         await _load();
@@ -562,7 +509,7 @@ class _ShiftHandoverTabState extends ConsumerState<_ShiftHandoverTab> {
     );
     if (confirmed != true) return;
     try {
-      await Api.client.from('shift_handovers').delete().eq('id', id);
+      await _cmmsRepo.deleteShiftHandover(id);
       if (mounted) {
         showAppSnack(context, 'Vardiya devir kaydı silindi.');
         await _load();
@@ -948,26 +895,11 @@ class _InventoryQuickTabState extends ConsumerState<_InventoryQuickTab> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final results = await Future.wait([
-        Api.client
-            .from('inventory_items')
-            .select('id, code, name, unit, current_stock, min_stock, shelf_location')
-            .eq('is_active', true)
-            .order('name'),
-        Api.client
-            .from('material_requests')
-            .select('id, request_number, item_name, category, quantity, unit, urgency, reason, status, created_at, requester:profiles!material_requests_requested_by_fkey(full_name)')
-            .order('created_at', ascending: false)
-            .limit(80),
-      ]);
+      final res = await _cmmsRepo.fetchInventoryAndRequests();
       if (mounted) {
         setState(() {
-          _items = (results[0] as List)
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
-          _requests = (results[1] as List)
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
+          _items = res.items;
+          _requests = res.requests;
         });
       }
     } catch (e) {
@@ -1002,7 +934,7 @@ class _InventoryQuickTabState extends ConsumerState<_InventoryQuickTab> {
                 'requested_by': uid,
               })
           .toList();
-      await Api.client.from('material_requests').insert(rows);
+      await _cmmsRepo.insertMaterialRequests(rows);
       if (mounted) {
         showAppSnack(
           context,
@@ -1021,10 +953,7 @@ class _InventoryQuickTabState extends ConsumerState<_InventoryQuickTab> {
   Future<void> _updateRequestStatus(String id, String nextStatus) async {
     final uid = ref.read(authProvider).profile?.id;
     try {
-      await Api.client
-          .from('material_requests')
-          .update({'status': nextStatus, 'reviewed_by': uid})
-          .eq('id', id);
+      await _cmmsRepo.updateMaterialRequestStatus(id, nextStatus, uid);
       if (mounted) {
         showAppSnack(context, 'Talep durumu güncellendi.');
         await _load();

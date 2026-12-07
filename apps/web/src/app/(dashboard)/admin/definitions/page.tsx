@@ -12,14 +12,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { createClient } from '@/core/supabase/client';
 import {
-  CATEGORY_SELECT,
-  DEPARTMENT_SELECT,
-  FLOOR_SELECT,
-  LOCATION_SELECT,
-  PROFILE_SELECT,
-} from '@/core/supabase/selects';
+  createDefinitionItem,
+  deleteDefinitionItem,
+  fetchDefinitionsAdminData,
+  updateDefinitionItem,
+} from '@/features/admin/queries';
 import { hasCoreAction } from '@/core/permissions';
 import { Category, Department, Floor, Location, Profile } from '@/types/database';
 
@@ -78,36 +76,12 @@ export default function AdminDefinitionsPage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-
-      if (user) {
-        const { data: prof } = await supabase
-          .from('profiles')
-          .select(PROFILE_SELECT)
-          .eq('id', user.id)
-          .single();
-        if (prof) setCurrentProfile(prof as Profile);
-      }
-
-      const [dRes, fRes, lRes, cRes] = await Promise.all([
-        supabase.from('departments').select(DEPARTMENT_SELECT).order('name'),
-        supabase.from('floors').select(FLOOR_SELECT).order('sort_order').order('name'),
-        supabase.from('locations').select(LOCATION_SELECT).order('name'),
-        supabase.from('categories').select(CATEGORY_SELECT).order('name'),
-      ]);
-
-      if (dRes.error) throw dRes.error;
-      if (fRes.error) throw fRes.error;
-      if (lRes.error) throw lRes.error;
-      if (cRes.error) throw cRes.error;
-
-      setDepartments((dRes.data as Department[]) ?? []);
-      setFloors((fRes.data as Floor[]) ?? []);
-      setLocations((lRes.data as Location[]) ?? []);
-      setCategories((cRes.data as Category[]) ?? []);
+      const res = await fetchDefinitionsAdminData();
+      if (res.currentProfile) setCurrentProfile(res.currentProfile);
+      setDepartments(res.departments);
+      setFloors(res.floors);
+      setLocations(res.locations);
+      setCategories(res.categories);
     } catch (err) {
       setMsg({
         type: 'err',
@@ -171,34 +145,29 @@ export default function AdminDefinitionsPage() {
     setSaving(true);
     setMsg(null);
     try {
-      const supabase = createClient();
       if (tab === 'departments') {
-        const { error } = await supabase.from('departments').insert({
+        await createDefinitionItem('departments', {
           name: name.trim(),
           description: description.trim() || null,
         });
-        if (error) throw error;
       } else if (tab === 'floors') {
-        const { error } = await supabase.from('floors').insert({
+        await createDefinitionItem('floors', {
           name: name.trim(),
           sort_order: Number(sortOrder) || 0,
         });
-        if (error) throw error;
       } else if (tab === 'locations') {
         if (!parentId) throw new Error('Lütfen kat seçiniz.');
-        const { error } = await supabase.from('locations').insert({
+        await createDefinitionItem('locations', {
           floor_id: parentId,
           name: name.trim(),
           description: description.trim() || null,
         });
-        if (error) throw error;
       } else {
-        const { error } = await supabase.from('categories').insert({
+        await createDefinitionItem('categories', {
           name: name.trim(),
           department_id: parentId || null,
           icon: icon.trim() || null,
         });
-        if (error) throw error;
       }
 
       const addedName = name.trim();
@@ -278,50 +247,33 @@ export default function AdminDefinitionsPage() {
     setSaving(true);
     setMsg(null);
     try {
-      const supabase = createClient();
       if (editModal.tab === 'departments') {
-        const { error } = await supabase
-          .from('departments')
-          .update({
-            name: editModal.name.trim(),
-            description: editModal.description.trim() || null,
-            is_active: editModal.is_active,
-          })
-          .eq('id', editModal.id);
-        if (error) throw error;
+        await updateDefinitionItem('departments', editModal.id, {
+          name: editModal.name.trim(),
+          description: editModal.description.trim() || null,
+          is_active: editModal.is_active,
+        });
       } else if (editModal.tab === 'floors') {
-        const { error } = await supabase
-          .from('floors')
-          .update({
-            name: editModal.name.trim(),
-            sort_order: Number(editModal.sort_order) || 0,
-            is_active: editModal.is_active,
-          })
-          .eq('id', editModal.id);
-        if (error) throw error;
+        await updateDefinitionItem('floors', editModal.id, {
+          name: editModal.name.trim(),
+          sort_order: Number(editModal.sort_order) || 0,
+          is_active: editModal.is_active,
+        });
       } else if (editModal.tab === 'locations') {
         if (!editModal.parent_id) throw new Error('Lütfen kat seçiniz.');
-        const { error } = await supabase
-          .from('locations')
-          .update({
-            floor_id: editModal.parent_id,
-            name: editModal.name.trim(),
-            description: editModal.description.trim() || null,
-            is_active: editModal.is_active,
-          })
-          .eq('id', editModal.id);
-        if (error) throw error;
+        await updateDefinitionItem('locations', editModal.id, {
+          floor_id: editModal.parent_id,
+          name: editModal.name.trim(),
+          description: editModal.description.trim() || null,
+          is_active: editModal.is_active,
+        });
       } else {
-        const { error } = await supabase
-          .from('categories')
-          .update({
-            name: editModal.name.trim(),
-            department_id: editModal.parent_id || null,
-            icon: editModal.icon.trim() || null,
-            is_active: editModal.is_active,
-          })
-          .eq('id', editModal.id);
-        if (error) throw error;
+        await updateDefinitionItem('categories', editModal.id, {
+          name: editModal.name.trim(),
+          department_id: editModal.parent_id || null,
+          icon: editModal.icon.trim() || null,
+          is_active: editModal.is_active,
+        });
       }
 
       setMsg({
@@ -344,12 +296,7 @@ export default function AdminDefinitionsPage() {
     setBusyId(id);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from(tab)
-        .update({ is_active: !current })
-        .eq('id', id);
-      if (error) throw error;
+      await updateDefinitionItem(tab, id, { is_active: !current });
       setMsg({
         type: 'ok',
         text: `"${itemName}" ${!current ? 'aktif' : 'pasif'} durumuna alındı.`,
@@ -379,9 +326,7 @@ export default function AdminDefinitionsPage() {
     setBusyId(id);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from(tab).delete().eq('id', id);
-      if (error) throw error;
+      await deleteDefinitionItem(tab, id);
       setMsg({ type: 'ok', text: `"${itemName}" silindi.` });
       await loadAll();
     } catch (err) {

@@ -108,7 +108,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     } catch (e) {
       state = AuthState(
         status: AuthStatus.error,
-        errorMessage: 'Profil bilgisi alınamadı: $e',
+        errorMessage: friendlyError(e),
       );
     }
   }

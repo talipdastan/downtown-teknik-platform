@@ -309,7 +309,9 @@ class OfflineSyncService {
         try {
           final f = File(m.localFilePath);
           if (await f.exists()) await f.delete();
-        } catch (_) {}
+        } catch (e) {
+          debugPrint('[OfflineSync] Geçici medya dosyası silinemedi: $e');
+        }
       }
     }
 

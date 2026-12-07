@@ -86,6 +86,14 @@ const CORE_DECOUPLED_PAGES = [
   'src/app/(dashboard)/work-tracking/reports/page.tsx',
   'src/components/WorkOrderDetailDrawer.tsx',
   'src/components/DuplicateTicketBanner.tsx',
+  'src/app/(dashboard)/shifts/page.tsx',
+  'src/app/(dashboard)/inventory/page.tsx',
+  'src/app/(dashboard)/maintenance/page.tsx',
+  'src/app/(dashboard)/contracts/page.tsx',
+  'src/app/(dashboard)/admin/modules/page.tsx',
+  'src/app/(dashboard)/admin/equipments/page.tsx',
+  'src/app/(dashboard)/admin/definitions/page.tsx',
+  'src/app/(dashboard)/admin/users/page.tsx',
 ];
 
 test('Enerji Takip ve İş Takip sayfaları doğrudan supabase.from/rpc çağırmamalı (queries.ts katmanı zorunlu)', () => {

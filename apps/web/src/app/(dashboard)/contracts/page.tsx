@@ -11,7 +11,16 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { createClient } from '@/core/supabase/client';
+import {
+  createMaintenanceContract,
+  createServiceReport,
+  createVendor,
+  deleteMaintenanceContract,
+  deleteServiceReport,
+  fetchContractsData,
+  updateMaintenanceContract,
+  updateServiceReport,
+} from '@/features/contracts/queries';
 import { formatDate } from '@/core/constants';
 import { useDashboardAuth } from '@/core/DashboardContext';
 import { hasModulePermission } from '@/core/permissions';
@@ -114,27 +123,8 @@ export default function ContractsPage() {
 
   const { data: pageData, isLoading: loading } = useQuery({
     queryKey: ['cmms', 'contracts'],
-    queryFn: async () => {
-      const supabase = createClient();
-      const [vRes, cRes, rRes] = await Promise.all([
-        supabase.from('vendors').select('id, name, service_category, contact_name, contact_phone, rating').eq('is_active', true).order('name'),
-        supabase
-          .from('maintenance_contracts')
-          .select('id, vendor_id, title, contract_number, start_date, end_date, monthly_cost, currency, sla_response_hours, equipment_scope, status, vendors(name, service_category, contact_phone)')
-          .order('end_date', { ascending: true }),
-        supabase
-          .from('service_reports')
-          .select('id, recorded_by, service_date, service_type, label_status, summary, technician_name, vendors(name), maintenance_contracts(title)')
-          .order('service_date', { ascending: false })
-          .limit(40),
-      ]);
-      if (vRes.error) throw vRes.error;
-      return {
-        vendors: (vRes.data as VendorRow[]) ?? [],
-        contracts: (cRes.data as unknown as ContractRow[]) ?? [],
-        reports: (rRes.data as unknown as ServiceReportRow[]) ?? [],
-      };
-    },
+    queryFn: () =>
+      fetchContractsData<VendorRow, ContractRow, ServiceReportRow>(),
   });
 
   const vendors = useMemo(() => pageData?.vendors ?? [], [pageData]);
@@ -162,14 +152,12 @@ export default function ContractsPage() {
     setSaving(true);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('vendors').insert({
+      await createVendor({
         name: vName.trim(),
         service_category: vCat,
         contact_name: vContact.trim() || null,
         contact_phone: vPhone.trim() || null,
       });
-      if (error) throw error;
       setMsg({ type: 'ok', text: 'Dış servis / taşeron firma kaydedildi.' });
       setModal(null);
       setVName('');
@@ -188,8 +176,7 @@ export default function ContractsPage() {
     setSaving(true);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('maintenance_contracts').insert({
+      await createMaintenanceContract({
         vendor_id: cVendorId,
         title: cTitle.trim(),
         start_date: cStart,
@@ -198,7 +185,6 @@ export default function ContractsPage() {
         equipment_scope: cScope.trim() || null,
         created_by: profile?.id ?? null,
       });
-      if (error) throw error;
       setMsg({ type: 'ok', text: 'Bakım sözleşmesi kaydedildi.' });
       setModal(null);
       setCTitle('');
@@ -220,16 +206,11 @@ export default function ContractsPage() {
     if (nextCost === null) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from('maintenance_contracts')
-        .update({
-          title: nextTitle.trim(),
-          end_date: nextEnd.trim(),
-          monthly_cost: Number(nextCost) || 0,
-        })
-        .eq('id', c.id);
-      if (error) throw error;
+      await updateMaintenanceContract(c.id, {
+        title: nextTitle.trim(),
+        end_date: nextEnd.trim(),
+        monthly_cost: Number(nextCost) || 0,
+      });
       setMsg({ type: 'ok', text: 'Bakım sözleşmesi güncellendi.' });
       await loadAll();
     } catch (err) {
@@ -242,9 +223,7 @@ export default function ContractsPage() {
     if (!window.confirm('Bu bakım sözleşmesi kalıcı olarak silinsin mi?')) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('maintenance_contracts').delete().eq('id', id);
-      if (error) throw error;
+      await deleteMaintenanceContract(id);
       setMsg({ type: 'ok', text: 'Bakım sözleşmesi silindi.' });
       await loadAll();
     } catch (err) {
@@ -259,15 +238,10 @@ export default function ContractsPage() {
     if (nextTech === null) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from('service_reports')
-        .update({
-          summary: nextSummary.trim(),
-          technician_name: nextTech.trim() || null,
-        })
-        .eq('id', r.id);
-      if (error) throw error;
+      await updateServiceReport(r.id, {
+        summary: nextSummary.trim(),
+        technician_name: nextTech.trim() || null,
+      });
       setMsg({ type: 'ok', text: 'Servis raporu güncellendi.' });
       await loadAll();
     } catch (err) {
@@ -280,9 +254,7 @@ export default function ContractsPage() {
     if (!window.confirm('Bu servis raporu kalıcı olarak silinsin mi?')) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('service_reports').delete().eq('id', id);
-      if (error) throw error;
+      await deleteServiceReport(id);
       setMsg({ type: 'ok', text: 'Servis raporu silindi.' });
       await loadAll();
     } catch (err) {
@@ -296,8 +268,7 @@ export default function ContractsPage() {
     setSaving(true);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('service_reports').insert({
+      await createServiceReport({
         vendor_id: rVendorId,
         contract_id: rContractId || null,
         service_date: rDate,
@@ -307,7 +278,6 @@ export default function ContractsPage() {
         summary: rSummary.trim(),
         recorded_by: profile.id,
       });
-      if (error) throw error;
       setMsg({ type: 'ok', text: 'Dış servis / yasal denetim raporu kaydedildi.' });
       setModal(null);
       setRSummary('');

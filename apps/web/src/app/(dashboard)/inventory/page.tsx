@@ -15,7 +15,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { createClient } from '@/core/supabase/client';
+import {
+  createInventoryItem,
+  deleteInventoryItem,
+  fetchInventoryData,
+  recordStockMovement,
+  updateInventoryItem,
+} from '@/features/inventory/queries';
 import { formatDateTime } from '@/core/constants';
 import { useDashboardAuth } from '@/core/DashboardContext';
 import { hasModulePermission } from '@/core/permissions';
@@ -93,26 +99,7 @@ export default function InventoryPage() {
 
   const { data: pageData, isLoading: loading } = useQuery({
     queryKey: ['cmms', 'inventory'],
-    queryFn: async () => {
-      const supabase = createClient();
-      const [iRes, mRes] = await Promise.all([
-        supabase
-          .from('inventory_items')
-          .select('id, code, name, category, unit, current_stock, min_stock, unit_cost, shelf_location')
-          .eq('is_active', true)
-          .order('name'),
-        supabase
-          .from('stock_movements')
-          .select('id, movement_type, quantity, note, created_at, inventory_items(code, name, unit), profiles(full_name)')
-          .order('created_at', { ascending: false })
-          .limit(40),
-      ]);
-      if (iRes.error) throw iRes.error;
-      return {
-        items: (iRes.data as InventoryItem[]) ?? [],
-        movements: (mRes.data as unknown as MovementRow[]) ?? [],
-      };
-    },
+    queryFn: () => fetchInventoryData<InventoryItem, MovementRow>(),
   });
 
   const items = useMemo(() => pageData?.items ?? [], [pageData]);
@@ -131,16 +118,11 @@ export default function InventoryPage() {
     if (nextShelf === null) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from('inventory_items')
-        .update({
-          name: nextName.trim(),
-          min_stock: Number(nextMin) || 0,
-          shelf_location: nextShelf.trim() || null,
-        })
-        .eq('id', item.id);
-      if (error) throw error;
+      await updateInventoryItem(item.id, {
+        name: nextName.trim(),
+        min_stock: Number(nextMin) || 0,
+        shelf_location: nextShelf.trim() || null,
+      });
       setMsg({ type: 'ok', text: `${nextName.trim()} stok kartı güncellendi.` });
       await loadAll();
     } catch (err) {
@@ -153,9 +135,7 @@ export default function InventoryPage() {
     if (!window.confirm(`${item.name} (${item.code}) stok kartı kalıcı olarak silinsin mi?`)) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('inventory_items').delete().eq('id', item.id);
-      if (error) throw error;
+      await deleteInventoryItem(item.id);
       setMsg({ type: 'ok', text: `${item.name} stok kartı silindi.` });
       await loadAll();
     } catch (err) {
@@ -192,8 +172,7 @@ export default function InventoryPage() {
     setSaving(true);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('inventory_items').insert({
+      await createInventoryItem({
         code: code.trim().toUpperCase(),
         name: name.trim(),
         category,
@@ -204,7 +183,6 @@ export default function InventoryPage() {
         shelf_location: shelf.trim() || null,
         created_by: profile?.id ?? null,
       });
-      if (error) throw error;
       setMsg({ type: 'ok', text: 'Yeni yedek parça / sarf malzeme stoğa eklendi.' });
       setShowNew(false);
       setCode('');
@@ -224,14 +202,12 @@ export default function InventoryPage() {
     setMoving(true);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.rpc('rpc_record_stock_movement', {
-        p_item_id: moveTarget.id,
-        p_movement_type: moveType,
-        p_quantity: Number(moveQty),
-        p_note: moveNote.trim() || null,
+      await recordStockMovement({
+        itemId: moveTarget.id,
+        movementType: moveType,
+        quantity: Number(moveQty),
+        note: moveNote.trim() || null,
       });
-      if (error) throw error;
       setMsg({ type: 'ok', text: `${moveTarget.name} için stok hareketi kaydedildi.` });
       setMoveTarget(null);
       setMoveNote('');

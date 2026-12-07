@@ -4,7 +4,7 @@ import 'package:intl/intl.dart';
 
 import '../auth/auth_provider.dart';
 import '../config/supabase_config.dart';
-import '../network/api_client.dart';
+import '../data/core_repositories.dart';
 import '../permissions/permission_models.dart';
 import '../theme/app_theme.dart';
 import '../update/app_update_service.dart';
@@ -147,12 +147,12 @@ final ownAccountProvider = FutureProvider.autoDispose<OwnAccountInfo?>((ref) asy
     return profile != null ? OwnAccountInfo.fromProfile(profile) : null;
   }
   try {
-    final res = await Api.client.rpc('rpc_get_own_account');
-    if (res is List && res.isNotEmpty) {
-      return OwnAccountInfo.fromJson(Map<String, dynamic>.from(res.first as Map));
+    final row = await const ProfileAccountRepository().fetchOwnAccountRaw();
+    if (row != null) {
+      return OwnAccountInfo.fromJson(row);
     }
-  } catch (_) {
-    // RPC henüz yoksa veya geçici hata varsa auth/profil yedeğini kullan
+  } catch (e) {
+    debugPrint('[ProfileScreen] rpc_get_own_account hatası: $e');
   }
   if (profile == null) return null;
   return OwnAccountInfo.fromProfile(
@@ -255,19 +255,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     setState(() => _savingProfile = true);
     try {
       final cleanEmail = _emailCtrl.text.trim().toLowerCase();
-      await Api.client.rpc(
-        'rpc_update_own_account',
-        params: {
-          'p_full_name': _nameCtrl.text.trim(),
-          'p_phone': _phoneCtrl.text.trim().isEmpty
-              ? null
-              : _phoneCtrl.text.trim(),
-          'p_email': cleanEmail.isEmpty ? null : cleanEmail,
-        },
+      await const ProfileAccountRepository().updateOwnAccount(
+        fullName: _nameCtrl.text.trim(),
+        phone: _phoneCtrl.text.trim().isEmpty ? null : _phoneCtrl.text.trim(),
+        email: cleanEmail.isEmpty ? null : cleanEmail,
       );
       try {
         await SupabaseConfig.clientOrNull?.auth.refreshSession();
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('[ProfileScreen] Oturum yenileme uyarısı: $e');
+      }
       await ref.read(authProvider.notifier).refreshProfile();
       _hydrated = false;
       ref.invalidate(ownAccountProvider);
@@ -299,19 +296,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
     setState(() => _savingPassword = true);
     try {
-      await Api.client.rpc(
-        'rpc_update_own_account',
-        params: {
-          'p_full_name': account.fullName,
-          'p_phone': (account.phone == null || account.phone!.trim().isEmpty)
-              ? null
-              : account.phone!.trim(),
-          'p_email': account.email.trim().isEmpty
-              ? null
-              : account.email.trim().toLowerCase(),
-          'p_current_password': _currentPassCtrl.text,
-          'p_new_password': _newPassCtrl.text,
-        },
+      await const ProfileAccountRepository().updateOwnAccount(
+        fullName: account.fullName,
+        phone: (account.phone == null || account.phone!.trim().isEmpty)
+            ? null
+            : account.phone!.trim(),
+        email: account.email.trim().isEmpty
+            ? null
+            : account.email.trim().toLowerCase(),
+        currentPassword: _currentPassCtrl.text,
+        newPassword: _newPassCtrl.text,
       );
       _currentPassCtrl.clear();
       _newPassCtrl.clear();

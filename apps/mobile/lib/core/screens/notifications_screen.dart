@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:avm_tech_platform/core/auth/auth_provider.dart';
-import 'package:avm_tech_platform/core/network/api_client.dart';
+import 'package:avm_tech_platform/core/data/core_repositories.dart';
 import 'package:avm_tech_platform/core/notifications/notification_models.dart';
 import 'package:avm_tech_platform/core/notifications/notification_providers.dart';
 import 'package:avm_tech_platform/core/theme/app_theme.dart';
@@ -21,10 +21,12 @@ class NotificationsScreen extends ConsumerWidget {
     ref.invalidate(unreadCountProvider);
   }
 
+  static const _repo = NotificationsRepository();
+
   Future<void> _markRead(BuildContext context, WidgetRef ref, AppNotification n) async {
     if (n.isRead) return;
     try {
-      await Api.client.from('notifications').update({'is_read': true}).eq('id', n.id);
+      await _repo.markRead(n.id);
       _refresh(ref);
     } catch (e) {
       if (context.mounted) showAppSnack(context, friendlyError(e), error: true);
@@ -33,11 +35,7 @@ class NotificationsScreen extends ConsumerWidget {
 
   Future<void> _markAllRead(BuildContext context, WidgetRef ref) async {
     try {
-      await Api.client
-          .from('notifications')
-          .update({'is_read': true})
-          .eq('user_id', Api.userId)
-          .eq('is_read', false);
+      await _repo.markAllRead();
       _refresh(ref);
     } catch (e) {
       if (context.mounted) showAppSnack(context, friendlyError(e), error: true);

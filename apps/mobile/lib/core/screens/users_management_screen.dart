@@ -2,37 +2,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:avm_tech_platform/core/auth/auth_provider.dart';
-import 'package:avm_tech_platform/core/network/api_client.dart';
+import 'package:avm_tech_platform/core/data/core_repositories.dart';
 import 'package:avm_tech_platform/core/permissions/permission_models.dart';
 import 'package:avm_tech_platform/core/theme/app_theme.dart';
 import 'package:avm_tech_platform/core/utils/error_utils.dart';
 import 'package:avm_tech_platform/core/widgets/common_widgets.dart';
 import 'package:avm_tech_platform/core/widgets/modern_shell_widgets.dart';
 
+const _usersRepo = UsersManagementRepository();
+
 final _allUsersProvider =
     FutureProvider.autoDispose<List<ProfileModel>>((ref) async {
-  final data = await Api.client
-      .from('profiles')
-      .select('id, full_name, phone, role, custom_role, approval_status, department_id, permissions, created_at, departments(name)')
-      .order('created_at', ascending: false);
-  return (data as List)
-      .map((e) => ProfileModel.fromJson(Map<String, dynamic>.from(e as Map)))
-      .toList();
+  return _usersRepo.fetchAllUsers();
 });
 
 final _departmentsListProvider =
     FutureProvider.autoDispose<List<({String id, String name})>>((ref) async {
-  final data = await Api.client
-      .from('departments')
-      .select('id, name')
-      .eq('is_active', true)
-      .order('name');
-  return (data as List)
-      .map((e) => (
-            id: (e as Map)['id'] as String,
-            name: e['name'] as String,
-          ))
-      .toList();
+  return _usersRepo.fetchActiveDepartments();
 });
 
 /// Mobil Personel Yönetimi Ekranı (Onay Bekleyenler, Rol, Departman ve Modül Yetkileri).
@@ -232,22 +218,19 @@ class _UsersManagementScreenState extends ConsumerState<UsersManagementScreen> {
                                   final cleanCustom = customRoleCtrl.text.trim();
                                   setSheet(() => saving = true);
                                   try {
-                                    await Api.client.rpc(
-                                      'rpc_admin_create_user',
-                                      params: {
-                                        'p_full_name': fullName,
-                                        'p_phone': phoneCtrl.text.trim().isEmpty
-                                            ? null
-                                            : phoneCtrl.text.trim(),
-                                        'p_email': emailCtrl.text.trim().isEmpty
-                                            ? null
-                                            : emailCtrl.text.trim(),
-                                        'p_password': finalPass,
-                                        'p_role': selectedRole,
-                                        'p_department_id': selectedDeptId,
-                                        'p_custom_role':
-                                            cleanCustom.isEmpty ? null : cleanCustom,
-                                      },
+                                    await _usersRepo.createUser(
+                                      fullName: fullName,
+                                      phone: phoneCtrl.text.trim().isEmpty
+                                          ? null
+                                          : phoneCtrl.text.trim(),
+                                      email: emailCtrl.text.trim().isEmpty
+                                          ? null
+                                          : emailCtrl.text.trim(),
+                                      password: finalPass,
+                                      role: selectedRole,
+                                      departmentId: selectedDeptId,
+                                      customRole:
+                                          cleanCustom.isEmpty ? null : cleanCustom,
                                     );
                                     if (ctx.mounted) Navigator.pop(ctx, finalPass);
                                   } catch (e) {
@@ -739,12 +722,9 @@ class _UsersManagementScreenState extends ConsumerState<UsersManagementScreen> {
                                     : () async {
                                         setSheet(() => saving = true);
                                         try {
-                                          await Api.client.rpc(
-                                            'rpc_set_user_approval_status',
-                                            params: {
-                                              'p_user_id': target.id,
-                                              'p_status': 'rejected',
-                                            },
+                                          await _usersRepo.setApprovalStatus(
+                                            target.id,
+                                            'rejected',
                                           );
                                           if (ctx.mounted) Navigator.pop(ctx, true);
                                         } catch (e) {
@@ -774,12 +754,9 @@ class _UsersManagementScreenState extends ConsumerState<UsersManagementScreen> {
                                                 ? 'approved'
                                                 : 'disabled';
                                         try {
-                                          await Api.client.rpc(
-                                            'rpc_set_user_approval_status',
-                                            params: {
-                                              'p_user_id': target.id,
-                                              'p_status': nextStatus,
-                                            },
+                                          await _usersRepo.setApprovalStatus(
+                                            target.id,
+                                            nextStatus,
                                           );
                                           if (ctx.mounted) Navigator.pop(ctx, true);
                                         } catch (e) {
@@ -829,60 +806,51 @@ class _UsersManagementScreenState extends ConsumerState<UsersManagementScreen> {
                                       setSheet(() => saving = true);
                                       try {
                                         if (target.approvalStatus == 'pending') {
-                                          await Api.client.rpc(
-                                            'rpc_approve_user',
-                                            params: {
-                                              'p_user_id': target.id,
-                                              'p_role': selectedRole,
-                                              'p_department_id': selectedDeptId,
-                                              'p_custom_role': cleanCustomRole.isEmpty
-                                                  ? null
-                                                  : cleanCustomRole,
-                                            },
+                                          await _usersRepo.approveUser(
+                                            userId: target.id,
+                                            role: selectedRole,
+                                            departmentId: selectedDeptId,
+                                            customRole: cleanCustomRole.isEmpty
+                                                ? null
+                                                : cleanCustomRole,
                                           );
                                           if (cleanName != target.fullName ||
                                               cleanPhone != (target.phone ?? '') ||
                                               newPass.isNotEmpty) {
-                                            await Api.client.rpc(
-                                              'rpc_admin_update_user',
-                                              params: {
-                                                'p_user_id': target.id,
-                                                'p_full_name': cleanName,
-                                                'p_phone': cleanPhone.isEmpty
-                                                    ? null
-                                                    : cleanPhone,
-                                                'p_email': null,
-                                                'p_new_password':
-                                                    newPass.isEmpty ? null : newPass,
-                                                'p_role': selectedRole,
-                                                'p_custom_role': cleanCustomRole.isEmpty
-                                                    ? null
-                                                    : cleanCustomRole,
-                                                'p_department_id': selectedDeptId,
-                                                'p_approval_status': 'approved',
-                                              },
+                                            await _usersRepo.updateUser(
+                                              userId: target.id,
+                                              fullName: cleanName,
+                                              phone: cleanPhone.isEmpty
+                                                  ? null
+                                                  : cleanPhone,
+                                              email: null,
+                                              newPassword:
+                                                  newPass.isEmpty ? null : newPass,
+                                              role: selectedRole,
+                                              customRole: cleanCustomRole.isEmpty
+                                                  ? null
+                                                  : cleanCustomRole,
+                                              departmentId: selectedDeptId,
+                                              approvalStatus: 'approved',
                                             );
                                           }
                                         } else {
-                                          await Api.client.rpc(
-                                            'rpc_admin_update_user',
-                                            params: {
-                                              'p_user_id': target.id,
-                                              'p_full_name': cleanName,
-                                              'p_phone': cleanPhone.isEmpty
-                                                  ? null
-                                                  : cleanPhone,
-                                              'p_email': null,
-                                              'p_new_password':
-                                                  newPass.isEmpty ? null : newPass,
-                                              'p_role': selectedRole,
-                                              'p_custom_role': cleanCustomRole.isEmpty
-                                                  ? null
-                                                  : cleanCustomRole,
-                                              'p_department_id': selectedDeptId,
-                                              'p_approval_status':
-                                                  target.approvalStatus,
-                                            },
+                                          await _usersRepo.updateUser(
+                                            userId: target.id,
+                                            fullName: cleanName,
+                                            phone: cleanPhone.isEmpty
+                                                ? null
+                                                : cleanPhone,
+                                            email: null,
+                                            newPassword:
+                                                newPass.isEmpty ? null : newPass,
+                                            role: selectedRole,
+                                            customRole: cleanCustomRole.isEmpty
+                                                ? null
+                                                : cleanCustomRole,
+                                            departmentId: selectedDeptId,
+                                            approvalStatus:
+                                                target.approvalStatus,
                                           );
                                         }
 
@@ -935,12 +903,9 @@ class _UsersManagementScreenState extends ConsumerState<UsersManagementScreen> {
                                               'energy_scopes': energyScopes.toList(),
                                           };
 
-                                          await Api.client.rpc(
-                                            'rpc_update_user_permissions',
-                                            params: {
-                                              'p_user_id': target.id,
-                                              'p_permissions': permPayload,
-                                            },
+                                          await _usersRepo.updateUserPermissions(
+                                            target.id,
+                                            permPayload,
                                           );
                                         }
                                         if (ctx.mounted) Navigator.pop(ctx, true);

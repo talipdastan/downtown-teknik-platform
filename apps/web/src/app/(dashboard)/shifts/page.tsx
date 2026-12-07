@@ -19,7 +19,15 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { createClient } from '@/core/supabase/client';
+import {
+  createShiftHandover,
+  deleteShiftHandover,
+  fetchMyActiveShiftGuard,
+  fetchMyStaffContext,
+  fetchShiftHandovers,
+  markShiftHandoverRead,
+  updateShiftHandover,
+} from '@/features/shifts/queries';
 import { formatDate, formatDateTime } from '@/core/constants';
 import { useDashboardAuth } from '@/core/DashboardContext';
 import ShiftRosterPlanner from '@/features/shifts/ShiftRosterPlanner';
@@ -147,74 +155,7 @@ export default function ShiftHandoversPage() {
     queryKey: ['cmms', 'my-active-shift', profile?.id],
     enabled: Boolean(profile?.id) && !canOverrideShift,
     staleTime: 60 * 1000,
-    queryFn: async () => {
-      const supabase = createClient();
-      const { data: staff } = await supabase
-        .from('shift_staff')
-        .select('id, branch_group')
-        .eq('profile_id', profile!.id)
-        .eq('is_active', true)
-        .maybeSingle();
-
-      if (!staff) return { allowed: true, lockedType: null as ShiftRow['shift_type'] | null, reason: '' };
-
-      const todayIso = toLocalIsoDate(new Date());
-      const { data: sched } = await supabase
-        .from('shift_schedules')
-        .select('shift_date, shift_code, is_night_on_call')
-        .eq('staff_id', staff.id)
-        .eq('shift_date', todayIso)
-        .maybeSingle();
-
-      const now = new Date();
-      const mins = now.getHours() * 60 + now.getMinutes();
-
-      if (mins >= 1410 && sched?.is_night_on_call) {
-        return { allowed: true, lockedType: 'night' as const, reason: '' };
-      }
-      if (!sched) {
-        return {
-          allowed: false,
-          lockedType: null,
-          reason: `Bugün (${formatDate(todayIso)}) vardiya çizelgenizde aktif görev bulunmuyor.`,
-        };
-      }
-      if (sched.shift_code === 'HT' || sched.shift_code === 'YI' || sched.shift_code === 'R') {
-        return {
-          allowed: false,
-          lockedType: null,
-          reason: `Bugün izinli/raporlu (${sched.shift_code}) göründüğünüz için vardiya devri yapamazsınız.`,
-        };
-      }
-      if (sched.shift_code === 'S') {
-        if (mins < 7 * 60 + 30) {
-          return {
-            allowed: false,
-            lockedType: 'morning' as const,
-            reason: 'Bugün Sabah Vardiyasındasınız (07:30 - 15:30). Vardiyanız başlamadan devir yapılamaz.',
-          };
-        }
-        if (mins > 16 * 60) {
-          return {
-            allowed: false,
-            lockedType: 'morning' as const,
-            reason: 'Sabah vardiyası (07:30 - 15:30) devir süresi dolmuştur (en geç 16:00).',
-          };
-        }
-        return { allowed: true, lockedType: 'morning' as const, reason: '' };
-      }
-      if (sched.shift_code === 'A') {
-        if (mins < 15 * 60 + 30) {
-          return {
-            allowed: false,
-            lockedType: 'evening' as const,
-            reason: 'Bugün Akşam Vardiyasındasınız (15:30 - 23:30). Vardiyanız 15:30 itibarıyla başlamadan devir yapılamaz.',
-          };
-        }
-        return { allowed: true, lockedType: 'evening' as const, reason: '' };
-      }
-      return { allowed: false, lockedType: null, reason: 'Aktif vardiyada olmadığınız için devir yapılamaz.' };
-    },
+    queryFn: () => fetchMyActiveShiftGuard(profile!.id),
   });
 
   const canSubmitHandover = canOverrideShift || (myShiftGuard?.allowed ?? true);
@@ -224,68 +165,17 @@ export default function ShiftHandoversPage() {
     queryKey: ['cmms', 'my-staff-context', profile?.id],
     enabled: Boolean(profile?.id),
     staleTime: 60 * 1000,
-    queryFn: async () => {
-      const supabase = createClient();
-      const { data: staff } = await supabase
-        .from('shift_staff')
-        .select('id, branch_group')
-        .eq('profile_id', profile!.id)
-        .eq('is_active', true)
-        .maybeSingle();
-
-      if (!staff) {
-        return {
-          branchGroup: 'all' as string,
-          schedules: [] as { shift_date: string; shift_code: string; is_night_on_call: boolean }[],
-        };
-      }
-
-      const { data: scheds } = await supabase
-        .from('shift_schedules')
-        .select('shift_date, shift_code, is_night_on_call')
-        .eq('staff_id', staff.id)
-        .gte('shift_date', getPastDateIso(2));
-
-      return {
-        branchGroup: (staff.branch_group as string) || 'all',
-        schedules:
-          (scheds as { shift_date: string; shift_code: string; is_night_on_call: boolean }[]) ?? [],
-      };
-    },
+    queryFn: () => fetchMyStaffContext(profile!.id),
   });
 
   const { data: rows = [], isLoading: loading } = useQuery({
     queryKey: ['cmms', 'shifts', rangeMode, filterDate, trimmedSearch],
-    queryFn: async () => {
-      const supabase = createClient();
-      let query = supabase
-        .from('shift_handovers')
-        .select(
-          'id, outgoing_user_id, shift_date, shift_type, branch_group, summary_notes, completed_work, pending_work, important_notes, target_recipients, incoming_notes, status, handed_over_at, accepted_at, open_critical_snapshot, energy_alerts_snapshot, outgoing:profiles!shift_handovers_outgoing_user_id_fkey(full_name), incoming:profiles!shift_handovers_incoming_user_id_fkey(full_name), departments(name), shift_handover_reads(user_id, read_at, profiles(full_name))'
-        );
-
-      if (trimmedSearch.length >= 2) {
-        // Arşiv araması: 7 gün sınırını kaldırıp tüm geçmiş işlerde ara
-        const esc = trimmedSearch.replace(/[%_,()]/g, ' ').trim();
-        query = query.or(
-          `completed_work.ilike.%${esc}%,pending_work.ilike.%${esc}%,important_notes.ilike.%${esc}%,summary_notes.ilike.%${esc}%`
-        );
-      } else if (rangeMode === 'today') {
-        query = query.eq('shift_date', toLocalIsoDate(new Date()));
-      } else if (rangeMode === 'date' && filterDate) {
-        query = query.eq('shift_date', filterDate);
-      } else {
-        // Varsayılan: Son 1 Hafta (7 Gün)
-        query = query.gte('shift_date', getPastDateIso(6));
-      }
-
-      const { data, error } = await query
-        .order('shift_date', { ascending: false })
-        .order('handed_over_at', { ascending: false })
-        .limit(100);
-      if (error) throw error;
-      return (data as unknown as ShiftRow[]) ?? [];
-    },
+    queryFn: () =>
+      fetchShiftHandovers<ShiftRow>({
+        rangeMode,
+        filterDate,
+        trimmedSearch,
+      }),
   });
 
   const loadAll = async () => {
@@ -302,18 +192,15 @@ export default function ShiftHandoversPage() {
     setSubmitting(true);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.rpc('rpc_create_shift_handover', {
-        p_shift_date: canOverrideShift ? shiftDate : toLocalIsoDate(new Date()),
-        p_shift_type: canOverrideShift ? shiftType : (myShiftGuard?.lockedType ?? shiftType),
-        p_department_id: profile?.department_id ?? null,
-        p_summary_notes: null,
-        p_branch_group: branchGroup || null,
-        p_completed_work: completedWork.trim() || null,
-        p_pending_work: pendingWork.trim() || null,
-        p_important_notes: importantNotes.trim() || null,
+      await createShiftHandover({
+        shiftDate: canOverrideShift ? shiftDate : toLocalIsoDate(new Date()),
+        shiftType: canOverrideShift ? shiftType : (myShiftGuard?.lockedType ?? shiftType),
+        departmentId: profile?.department_id ?? null,
+        branchGroup: branchGroup || null,
+        completedWork: completedWork.trim() || null,
+        pendingWork: pendingWork.trim() || null,
+        importantNotes: importantNotes.trim() || null,
       });
-      if (error) throw error;
       setMsg({
         type: 'ok',
         text: 'Vardiya notları kaydedildi ve bir sonraki vardiyadaki branş ekibine bildirim olarak iletildi.',
@@ -357,19 +244,14 @@ export default function ShiftHandoversPage() {
         .filter(Boolean)
         .join('\n');
 
-      const supabase = createClient();
-      const { error } = await supabase
-        .from('shift_handovers')
-        .update({
-          shift_date: editDate,
-          shift_type: editType,
-          completed_work: editCompleted.trim() || null,
-          pending_work: editPending.trim() || null,
-          important_notes: editNotes.trim() || null,
-          summary_notes: summary,
-        })
-        .eq('id', editingId);
-      if (error) throw error;
+      await updateShiftHandover(editingId, {
+        shift_date: editDate,
+        shift_type: editType,
+        completed_work: editCompleted.trim() || null,
+        pending_work: editPending.trim() || null,
+        important_notes: editNotes.trim() || null,
+        summary_notes: summary,
+      });
       setEditingId(null);
       setMsg({ type: 'ok', text: 'Vardiya devir kaydı güncellendi.' });
       await loadAll();
@@ -384,14 +266,7 @@ export default function ShiftHandoversPage() {
     if (!profile?.id) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from('shift_handover_reads')
-        .upsert(
-          { handover_id: handoverId, user_id: profile.id },
-          { onConflict: 'handover_id,user_id' }
-        );
-      if (error) throw error;
+      await markShiftHandoverRead(handoverId, profile.id);
       await Promise.all([
         loadAll(),
         queryClient.invalidateQueries({ queryKey: ['home', 'dashboard-summary'] }),
@@ -406,9 +281,7 @@ export default function ShiftHandoversPage() {
     if (!window.confirm('Bu vardiya devir kaydı kalıcı olarak silinsin mi?')) return;
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('shift_handovers').delete().eq('id', id);
-      if (error) throw error;
+      await deleteShiftHandover(id);
       setMsg({ type: 'ok', text: 'Vardiya devir kaydı silindi.' });
       await loadAll();
     } catch (err) {

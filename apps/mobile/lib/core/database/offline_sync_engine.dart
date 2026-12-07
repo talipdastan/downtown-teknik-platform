@@ -89,8 +89,15 @@ class InMemoryOfflineQueueStorage implements OfflineQueueStorage {
 /// Cihaz içi yerel JSON dosyasıyla kalıcı kuyruk deposu.
 class JsonFileOfflineQueueStorage implements OfflineQueueStorage {
   final File file;
+  Future<void> _ioChain = Future<void>.value();
 
   JsonFileOfflineQueueStorage(this.file);
+
+  Future<T> _synchronized<T>(Future<T> Function() action) {
+    final next = _ioChain.then((_) => action());
+    _ioChain = next.then((_) {}, onError: (_) {});
+    return next;
+  }
 
   Future<Map<String, dynamic>> _readRoot() async {
     if (!await file.exists()) {
@@ -107,49 +114,54 @@ class JsonFileOfflineQueueStorage implements OfflineQueueStorage {
     if (!await file.parent.exists()) {
       await file.parent.create(recursive: true);
     }
-    // Atomik yazım: önce geçici dosyaya yaz, sonra hedefle değiştir.
-    // Yazma sırasında uygulama çökerse kuyruk dosyasının bozulmasını önler.
+    // Atomik yazım: önce geçici dosyaya yaz, sonra hedef üzerine rename et.
     final tmpFile = File('${file.path}.tmp');
     await tmpFile.writeAsString(jsonEncode(root), flush: true);
-    if (await file.exists()) {
-      await file.delete();
+    try {
+      await tmpFile.rename(file.path);
+    } on FileSystemException {
+      if (await file.exists()) {
+        await file.delete();
+      }
+      await tmpFile.rename(file.path);
     }
-    await tmpFile.rename(file.path);
   }
 
   @override
-  Future<List<LocalSyncQueueItem>> loadMutations() async {
-    final root = await _readRoot();
-    final list = root['mutations'] as List? ?? const [];
-    return list
-        .map((e) =>
-            LocalSyncQueueItem.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
-  }
+  Future<List<LocalSyncQueueItem>> loadMutations() => _synchronized(() async {
+        final root = await _readRoot();
+        final list = root['mutations'] as List? ?? const [];
+        return list
+            .map((e) =>
+                LocalSyncQueueItem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      });
 
   @override
-  Future<void> saveMutations(List<LocalSyncQueueItem> items) async {
-    final root = await _readRoot();
-    root['mutations'] = items.map((e) => e.toJson()).toList();
-    await _writeRoot(root);
-  }
+  Future<void> saveMutations(List<LocalSyncQueueItem> items) =>
+      _synchronized(() async {
+        final root = await _readRoot();
+        root['mutations'] = items.map((e) => e.toJson()).toList();
+        await _writeRoot(root);
+      });
 
   @override
-  Future<List<LocalMediaQueueItem>> loadMedia() async {
-    final root = await _readRoot();
-    final list = root['media'] as List? ?? const [];
-    return list
-        .map((e) =>
-            LocalMediaQueueItem.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
-  }
+  Future<List<LocalMediaQueueItem>> loadMedia() => _synchronized(() async {
+        final root = await _readRoot();
+        final list = root['media'] as List? ?? const [];
+        return list
+            .map((e) =>
+                LocalMediaQueueItem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      });
 
   @override
-  Future<void> saveMedia(List<LocalMediaQueueItem> items) async {
-    final root = await _readRoot();
-    root['media'] = items.map((e) => e.toJson()).toList();
-    await _writeRoot(root);
-  }
+  Future<void> saveMedia(List<LocalMediaQueueItem> items) =>
+      _synchronized(() async {
+        final root = await _readRoot();
+        root['media'] = items.map((e) => e.toJson()).toList();
+        await _writeRoot(root);
+      });
 }
 
 class SyncBatchSummary {

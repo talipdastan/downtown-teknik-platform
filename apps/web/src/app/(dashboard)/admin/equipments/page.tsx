@@ -16,13 +16,13 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { createClient } from '@/core/supabase/client';
 import {
-  DEPARTMENT_SELECT,
-  EQUIPMENT_SELECT,
-  METER_SELECT,
-  PROFILE_SELECT,
-} from '@/core/supabase/selects';
+  deleteEquipmentRecord,
+  fetchEquipment360Detail,
+  fetchEquipmentsAdminData,
+  saveEquipmentRecord,
+  toggleEquipmentActive,
+} from '@/features/admin/queries';
 import { formatDate, formatDateTime, TICKET_STATUS_LABELS, WORK_ORDER_STATUS_LABELS } from '@/core/constants';
 import { hasCoreAction } from '@/core/permissions';
 import {
@@ -156,36 +156,11 @@ export default function AdminEquipmentsPage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        const { data: prof } = await supabase
-          .from('profiles')
-          .select(PROFILE_SELECT)
-          .eq('id', user.id)
-          .single();
-        if (prof) setCurrentProfile(prof as Profile);
-      }
-
-      const [eqRes, dRes, lRes] = await Promise.all([
-        supabase
-          .from('equipments')
-          .select(`${EQUIPMENT_SELECT}, departments(name), locations(name, floors(name))`)
-          .order('code'),
-        supabase.from('departments').select(DEPARTMENT_SELECT).eq('is_active', true).order('name'),
-        supabase
-          .from('locations')
-          .select('id, name, floors(name)')
-          .eq('is_active', true)
-          .order('name'),
-      ]);
-
-      if (eqRes.error) throw eqRes.error;
-      setRows((eqRes.data as unknown as EquipmentRow[]) ?? []);
-      setDepartments((dRes.data as Department[]) ?? []);
-      setLocations((lRes.data as unknown as LocationOpt[]) ?? []);
+      const res = await fetchEquipmentsAdminData<EquipmentRow, LocationOpt>();
+      if (res.currentProfile) setCurrentProfile(res.currentProfile);
+      setRows(res.equipments);
+      setDepartments(res.departments);
+      setLocations(res.locations);
     } catch (err) {
       setMsg({
         type: 'err',
@@ -273,7 +248,6 @@ export default function AdminEquipmentsPage() {
     setSaving(true);
     setMsg(null);
     try {
-      const supabase = createClient();
       const payload = {
         code: formModal.code.trim().toUpperCase(),
         name: formModal.name.trim(),
@@ -288,22 +262,13 @@ export default function AdminEquipmentsPage() {
         is_active: formModal.is_active,
       };
 
-      if (formModal.id) {
-        const { error } = await supabase
-          .from('equipments')
-          .update(payload)
-          .eq('id', formModal.id);
-        if (error) throw error;
-        setMsg({ type: 'ok', text: `${payload.code} - ${payload.name} güncellendi.` });
-      } else {
-        const { data: uRes } = await supabase.auth.getUser();
-        const { error } = await supabase.from('equipments').insert({
-          ...payload,
-          created_by: uRes.user?.id ?? null,
-        });
-        if (error) throw error;
-        setMsg({ type: 'ok', text: `${payload.code} - ${payload.name} eklendi.` });
-      }
+      await saveEquipmentRecord(formModal.id, payload);
+      setMsg({
+        type: 'ok',
+        text: formModal.id
+          ? `${payload.code} - ${payload.name} güncellendi.`
+          : `${payload.code} - ${payload.name} eklendi.`,
+      });
 
       setFormModal(null);
       await loadAll();
@@ -320,12 +285,7 @@ export default function AdminEquipmentsPage() {
   async function toggleActive(eq: EquipmentRow) {
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from('equipments')
-        .update({ is_active: !eq.is_active })
-        .eq('id', eq.id);
-      if (error) throw error;
+      await toggleEquipmentActive(eq.id, !eq.is_active);
       setMsg({
         type: 'ok',
         text: `${eq.code} ${!eq.is_active ? 'aktifleştirildi' : 'pasife alındı'}.`,
@@ -342,9 +302,7 @@ export default function AdminEquipmentsPage() {
     }
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('equipments').delete().eq('id', eq.id);
-      if (error) throw error;
+      await deleteEquipmentRecord(eq.id);
       setMsg({ type: 'ok', text: `${eq.code} silindi.` });
       await loadAll();
     } catch (err) {
@@ -366,44 +324,24 @@ export default function AdminEquipmentsPage() {
     setLinkedTickets([]);
     setLinkedWOs([]);
     try {
-      const supabase = createClient();
-      const [sRes, mRes, tRes, woRes] = await Promise.all([
-        supabase.rpc('rpc_get_equipment_360_summary', { p_equipment_id: eq.id }),
-        supabase
-          .from('meters')
-          .select(METER_SELECT)
-          .eq('equipment_id', eq.id)
-          .eq('is_active', true)
-          .order('name'),
-        supabase
-          .from('tickets')
-          .select('id, ticket_number, description, status, priority, created_at')
-          .eq('equipment_id', eq.id)
-          .order('created_at', { ascending: false })
-          .limit(10),
-        supabase
-          .from('work_orders')
-          .select('id, status, work_description, created_at, departments(name)')
-          .eq('equipment_id', eq.id)
-          .order('created_at', { ascending: false })
-          .limit(10),
-      ]);
-
-      const sumRow = Array.isArray(sRes.data) ? sRes.data[0] : sRes.data;
+      const detail = await fetchEquipment360Detail(eq.id);
+      const sumRow = Array.isArray(detail.summary)
+        ? detail.summary[0]
+        : detail.summary;
       setSummary360((sumRow as Equipment360Summary) ?? null);
-      setLinkedMeters((mRes.data as Meter[]) ?? []);
+      setLinkedMeters(detail.meters);
       setLinkedTickets(
-        (tRes.data as Array<{
+        detail.tickets as Array<{
           id: string;
           ticket_number: string | null;
           description: string;
           status: TicketStatus;
           priority: TicketPriority;
           created_at: string;
-        }>) ?? []
+        }>
       );
       setLinkedWOs(
-        (woRes.data as unknown as Array<{
+        (detail.workOrders as unknown as Array<{
           id: string;
           status: WorkOrderStatus;
           work_description: string | null;

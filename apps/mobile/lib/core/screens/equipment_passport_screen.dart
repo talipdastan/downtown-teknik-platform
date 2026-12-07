@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../equipment/equipment_providers.dart';
-import '../network/api_client.dart';
+import '../data/core_repositories.dart';
 import '../theme/app_theme.dart';
 import '../utils/error_utils.dart';
 import '../widgets/common_widgets.dart';
@@ -40,13 +40,7 @@ class _EquipmentPassportScreenState
       _error = null;
     });
     try {
-      final res = await Api.client.rpc(
-        'rpc_lookup_qr_target',
-        params: {'p_code': code},
-      );
-      final row = res is List && res.isNotEmpty
-          ? Map<String, dynamic>.from(res.first as Map)
-          : (res is Map ? Map<String, dynamic>.from(res) : null);
+      final row = await const EquipmentPassportRepository().lookupByCode(code);
       if (!mounted) return;
       if (row == null) {
         setState(() {

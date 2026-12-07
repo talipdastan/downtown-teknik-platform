@@ -2,8 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Boxes, Cpu, Power, Sparkles, Wrench, Zap } from 'lucide-react';
-import { createClient } from '@/core/supabase/client';
-import { SYSTEM_MODULE_SELECT } from '@/core/supabase/selects';
+import { fetchSystemModules, toggleSystemModule } from '@/features/admin/queries';
 import { useDashboardAuth } from '@/core/DashboardContext';
 import { WEB_MODULES } from '@/core/moduleRegistry';
 import { hasCoreAction } from '@/core/permissions';
@@ -30,15 +29,7 @@ export default function AdminModulesPage() {
   const loadModules = useCallback(async () => {
     setLoading(true);
     try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from('system_modules')
-        .select(SYSTEM_MODULE_SELECT)
-        .order('sort_order')
-        .order('key');
-      if (error) throw error;
-
-      const list = (data as SystemModule[]) ?? [];
+      const list = await fetchSystemModules();
       if (list.length > 0) {
         setModules(list);
       } else {
@@ -77,13 +68,11 @@ export default function AdminModulesPage() {
     setBusyKey(mod.key);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.rpc('rpc_toggle_system_module', {
-        p_key: mod.key,
-        p_is_enabled: nextEnabled,
-        p_is_coming_soon: nextComingSoon,
+      await toggleSystemModule({
+        key: mod.key,
+        isEnabled: nextEnabled,
+        isComingSoon: nextComingSoon,
       });
-      if (error) throw error;
       setMsg({
         type: 'ok',
         text: `"${mod.name}" modülü güncellendi (${

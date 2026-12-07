@@ -28,6 +28,11 @@ export async function proxy(request: NextRequest) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!supabaseUrl || !supabaseAnonKey) {
+    if (process.env.NODE_ENV === 'production') {
+      const loginUrl = new URL('/login', request.nextUrl.origin);
+      loginUrl.searchParams.set('error', 'config_missing');
+      return NextResponse.redirect(loginUrl);
+    }
     return NextResponse.next();
   }
 

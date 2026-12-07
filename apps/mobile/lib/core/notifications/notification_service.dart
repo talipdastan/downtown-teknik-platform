@@ -14,7 +14,9 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     if (Firebase.apps.isEmpty) {
       await Firebase.initializeApp();
     }
-  } catch (_) {}
+  } catch (e) {
+    debugPrint('[FCM Background] init hatası: $e');
+  }
 }
 
 class NotificationService {
@@ -71,7 +73,8 @@ class NotificationService {
         sound: true,
       );
       _firebaseReady = true;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[NotificationService] Firebase başlatılamadı: $e');
       _firebaseReady = false;
     }
 
@@ -134,7 +137,9 @@ class NotificationService {
           unawaited(showLocalNotification(idKey: idKey, title: title, body: body));
           onNewNotification?.call();
         });
-      } catch (_) {}
+      } catch (e) {
+    debugPrint('[FCM Background] init hatası: $e');
+  }
     }
 
     final client = SupabaseConfig.client;
@@ -183,7 +188,9 @@ class NotificationService {
           onNewNotification?.call();
         }
       }
-    } catch (_) {}
+    } catch (e) {
+    debugPrint('[FCM Background] init hatası: $e');
+  }
   }
 
   Future<void> stopListening() async {
@@ -196,7 +203,9 @@ class NotificationService {
     if (_firebaseReady && prevUser != null) {
       try {
         await FirebaseMessaging.instance.unsubscribeFromTopic('user_$prevUser');
-      } catch (_) {}
+      } catch (e) {
+    debugPrint('[FCM Background] init hatası: $e');
+  }
     }
     if (_channel != null && SupabaseConfig.isConfigured) {
       await SupabaseConfig.client.removeChannel(_channel!);

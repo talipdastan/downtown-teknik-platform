@@ -17,12 +17,17 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { createClient } from '@/core/supabase/client';
 import {
-  CUSTOM_ROLE_SELECT,
-  DEPARTMENT_SELECT,
-  PROFILE_SELECT,
-} from '@/core/supabase/selects';
+  adminApproveUser,
+  adminCreateUser,
+  adminSetUserApprovalStatus,
+  adminUpdateUser,
+  adminUpdateUserPermissions,
+  createCustomRole,
+  createDepartmentQuick,
+  deleteCustomRole,
+  fetchUsersAdminData,
+} from '@/features/admin/queries';
 import { useDashboardAuth } from '@/core/DashboardContext';
 import {
   defaultEnergyScopesForDepartment,
@@ -141,52 +146,14 @@ export default function AdminUsersPage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-
-      let me: Profile | null = null;
-      if (user) {
-        const { data: meData } = await supabase
-          .from('profiles')
-          .select(PROFILE_SELECT)
-          .eq('id', user.id)
-          .single();
-        me = (meData as Profile) ?? null;
-        setCurrentProfile(me);
-      }
-
-      const [pRes, dRes, crRes] = await Promise.all([
-        supabase
-          .from('profiles')
-          .select(`${PROFILE_SELECT}, departments(name)`)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('departments')
-          .select(DEPARTMENT_SELECT)
-          .eq('is_active', true)
-          .order('name'),
-        supabase.from('custom_roles').select(CUSTOM_ROLE_SELECT).order('name'),
-      ]);
-
-      if (pRes.error) throw pRes.error;
-      setRows((pRes.data as unknown as UserRow[]) ?? []);
-      setDepts((dRes.data as Department[]) ?? []);
-      setCustomRoles((crRes.data as CustomRole[]) ?? []);
-
-      const meCanManage =
-        me?.role === 'system_admin' || hasCoreAction(me, 'manage_users');
-      if (meCanManage) {
-        const { data: emails } = await supabase.rpc('rpc_admin_get_user_emails');
-        if (Array.isArray(emails)) {
-          const map: Record<string, string> = {};
-          for (const item of emails as { id: string; email: string }[]) {
-            map[item.id] = item.email;
-          }
-          setEmailMap(map);
-        }
-      }
+      const res = await fetchUsersAdminData<UserRow, CustomRole>(
+        (me) => me?.role === 'system_admin' || hasCoreAction(me, 'manage_users')
+      );
+      setCurrentProfile(res.currentProfile);
+      setRows(res.users);
+      setDepts(res.departments);
+      setCustomRoles(res.customRoles);
+      setEmailMap(res.emailMap);
     } catch (err) {
       setMsg({
         type: 'err',
@@ -265,17 +232,11 @@ export default function AdminUsersPage() {
     const existing = depts.find((d) => d.name.toLowerCase() === clean.toLowerCase());
     if (existing) return existing.id;
 
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from('departments')
-      .insert({ name: clean, is_active: true })
-      .select('id')
-      .single();
-
-    if (error || !data) {
-      throw new Error('Yeni departman eklenemedi: ' + (error?.message || 'Bilinmeyen hata'));
+    const deptId = await createDepartmentQuick(clean);
+    if (!deptId) {
+      throw new Error('Yeni departman eklenemedi.');
     }
-    return (data as { id: string }).id;
+    return deptId;
   }
 
   function decodeRoleSelection(
@@ -329,18 +290,15 @@ export default function AdminUsersPage() {
       const { enumRole, customRoleVal } = decodeRoleSelection(newRoleSelect, customRoleText);
       const passwordToUse = newPassword || '123456';
 
-      const supabase = createClient();
-      const { error } = await supabase.rpc('rpc_admin_create_user', {
-        p_full_name: newFullName.trim(),
-        p_phone: newPhone.trim() || null,
-        p_email: newEmail.trim() || null,
-        p_password: passwordToUse,
-        p_role: enumRole,
-        p_department_id: targetDeptId,
-        p_custom_role: customRoleVal,
+      await adminCreateUser({
+        fullName: newFullName.trim(),
+        phone: newPhone.trim() || null,
+        email: newEmail.trim() || null,
+        password: passwordToUse,
+        role: enumRole,
+        departmentId: targetDeptId,
+        customRole: customRoleVal,
       });
-
-      if (error) throw error;
 
       setMsg({
         type: 'ok',
@@ -380,14 +338,12 @@ export default function AdminUsersPage() {
     setBusyId(r.id);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.rpc('rpc_approve_user', {
-        p_user_id: r.id,
-        p_role: enumRole,
-        p_department_id: deptId,
-        p_custom_role: customRoleVal,
+      await adminApproveUser({
+        userId: r.id,
+        role: enumRole,
+        departmentId: deptId,
+        customRole: customRoleVal,
       });
-      if (error) throw error;
       setMsg({ type: 'ok', text: `${r.full_name} onaylandı.` });
       await loadAll();
     } catch (err) {
@@ -405,12 +361,7 @@ export default function AdminUsersPage() {
     setBusyId(r.id);
     setMsg(null);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.rpc('rpc_set_user_approval_status', {
-        p_user_id: r.id,
-        p_status: nextStatus,
-      });
-      if (error) throw error;
+      await adminSetUserApprovalStatus(r.id, nextStatus);
       setMsg({
         type: 'ok',
         text: `${r.full_name} durumu "${APPROVAL_LABELS[nextStatus]}" olarak güncellendi.`,
@@ -483,20 +434,17 @@ export default function AdminUsersPage() {
         editTarget.role
       );
 
-      const supabase = createClient();
-      const { error } = await supabase.rpc('rpc_admin_update_user', {
-        p_user_id: editTarget.id,
-        p_full_name: editFullName.trim(),
-        p_phone: editPhone.trim() || null,
-        p_email: editEmail.trim() || null,
-        p_new_password: editPassword || null,
-        p_role: enumRole,
-        p_custom_role: customRoleVal,
-        p_department_id: targetDeptId,
-        p_approval_status: editApprovalStatus,
+      await adminUpdateUser({
+        userId: editTarget.id,
+        fullName: editFullName.trim(),
+        phone: editPhone.trim() || null,
+        email: editEmail.trim() || null,
+        newPassword: editPassword || null,
+        role: enumRole,
+        customRole: customRoleVal,
+        departmentId: targetDeptId,
+        approvalStatus: editApprovalStatus,
       });
-
-      if (error) throw error;
 
       setMsg({
         type: 'ok',
@@ -592,7 +540,6 @@ export default function AdminUsersPage() {
     setSavingPerm(true);
     setMsg(null);
     try {
-      const supabase = createClient();
       const modulesPayload: Record<string, ModulePermissionSet> = {};
       if (!permResetDefaults) {
         for (const mod of EDITABLE_MODULES) {
@@ -626,11 +573,7 @@ export default function AdminUsersPage() {
         payload.energy_scopes = permEnergyScopes;
       }
 
-      const { error } = await supabase.rpc('rpc_update_user_permissions', {
-        p_user_id: permTarget.id,
-        p_permissions: payload,
-      });
-      if (error) throw error;
+      await adminUpdateUserPermissions(permTarget.id, payload);
       setMsg({
         type: 'ok',
         text: `${permTarget.full_name} için modül ve çekirdek yetkileri güncellendi.`,
@@ -652,12 +595,7 @@ export default function AdminUsersPage() {
     if (!newCustomRoleName.trim()) return;
     setSavingRole(true);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('custom_roles').insert({
-        name: newCustomRoleName.trim(),
-        base_role: newCustomRoleBase,
-      });
-      if (error) throw error;
+      await createCustomRole(newCustomRoleName.trim(), newCustomRoleBase);
       setMsg({ type: 'ok', text: `"${newCustomRoleName.trim()}" özel rolü eklendi.` });
       setNewCustomRoleName('');
       await loadAll();
@@ -674,9 +612,7 @@ export default function AdminUsersPage() {
   async function handleDeleteCustomRole(cr: CustomRole) {
     if (!window.confirm(`"${cr.name}" özel rolünü kaldırmak istiyor musunuz?`)) return;
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from('custom_roles').delete().eq('id', cr.id);
-      if (error) throw error;
+      await deleteCustomRole(cr.id);
       setMsg({ type: 'ok', text: `"${cr.name}" rolü kaldırıldı.` });
       await loadAll();
     } catch (err) {
