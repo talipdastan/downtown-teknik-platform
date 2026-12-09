@@ -20,15 +20,18 @@ function buildCorsHeaders(req: Request): Record<string, string> {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  const allowOrigin =
-    origin && allowedList.includes(origin) ? origin : allowedList[0] || 'http://10.16.19.19';
 
-  return {
-    'Access-Control-Allow-Origin': allowOrigin,
+  const headers: Record<string, string> = {
     'Vary': 'Origin',
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
   };
+
+  if (origin && allowedList.includes(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  }
+
+  return headers;
 }
 
 function isPdfMagicBytes(bytes: Uint8Array): boolean {
@@ -160,8 +163,15 @@ Kurallar:
 async function tryUploadBinary(pdfBytes: Uint8Array, apiKey: string): Promise<string | null> {
   try {
     const resp = await fetch(
-      `https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media&key=${apiKey}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: pdfBytes }
+      'https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/pdf',
+          'x-goog-api-key': apiKey,
+        },
+        body: pdfBytes,
+      }
     );
     if (!resp.ok) return null;
     const data = await resp.json();
@@ -294,10 +304,13 @@ Deno.serve(async (req: Request) => {
       }
 
       const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': geminiApiKey,
+          },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }, pdfPart] }],
             generationConfig: genConfig,

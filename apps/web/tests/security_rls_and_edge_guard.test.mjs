@@ -45,10 +45,27 @@ test('Edge Function send-push-notification: fail-closed + constantTimeEquals zor
   assert.match(ts, /rawBody\.length > 65536/);
 });
 
-test('Edge Function parse-energy-document: 15MB sınırı, %PDF- kontrolü, dar CORS ve ham hata engeli olmalı', () => {
+test('Edge Function parse-energy-document: 15MB sınırı, %PDF- kontrolü, dar CORS, header API anahtarı ve ham hata engeli olmalı', () => {
   const ts = readText('supabase/functions/parse-energy-document/index.ts');
   assert.doesNotMatch(ts, /'Access-Control-Allow-Origin': '\*'/);
   assert.match(ts, /MAX_PDF_BYTES\s*=\s*15 \* 1024 \* 1024/);
   assert.match(ts, /function isPdfMagicBytes\(/);
   assert.doesNotMatch(ts, /await resp\.text\(\)/);
+  assert.doesNotMatch(ts, /[?&]key=\$\{/);
+  assert.match(ts, /'x-goog-api-key'/);
+});
+
+test('Web API parse-document: header API anahtarı, hız sınırı (429) ve URL anahtar yasağı olmalı', () => {
+  const ts = readText('apps/web/src/app/api/energy/parse-document/route.ts');
+  assert.doesNotMatch(ts, /[?&]key=\$\{/);
+  assert.match(ts, /'x-goog-api-key'/);
+  assert.match(ts, /status:\s*429/);
+  assert.match(ts, /'Retry-After'/);
+});
+
+test('Web güvenlik başlıkları: CSP, HSTS ve Permissions-Policy tanımlı olmalı', () => {
+  const cfg = readText('apps/web/next.config.mjs');
+  assert.match(cfg, /Content-Security-Policy/);
+  assert.match(cfg, /Strict-Transport-Security/);
+  assert.match(cfg, /Permissions-Policy/);
 });

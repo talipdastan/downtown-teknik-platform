@@ -1,6 +1,6 @@
 {
   "name": "avm-tech-platform-web",
-  "version": "1.0.0",
+  "version": "1.3.14",
   "private": true,
   "scripts": {
     "dev": "next dev",

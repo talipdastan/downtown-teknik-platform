@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import pkg from '../../../../package.json';
 
 export const dynamic = 'force-dynamic';
 
@@ -7,7 +8,7 @@ export async function GET() {
     {
       status: 'ok',
       service: 'downtown-teknik-web',
-      version: '1.3.14',
+      version: pkg.version,
       timestamp: new Date().toISOString(),
     },
     {

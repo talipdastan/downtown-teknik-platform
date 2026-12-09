@@ -10,11 +10,55 @@ import {
   MAX_ENERGY_PDF_BYTES,
 } from '@/core/utils/energy-document-parser';
 
+const RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000; // 5 dakika
+const RATE_LIMIT_MAX_REQUESTS = 15;
+const RATE_LIMIT_MAX_ENTRIES = 500;
+const userRequestTimestamps = new Map<string, number[]>();
+
+const MODEL_CACHE_TTL_MS = 10 * 60 * 1000; // 10 dakika
+let cachedModels: { expiresAt: number; models: string[] } | null = null;
+
+function checkUserRateLimit(userId: string): { allowed: true } | { allowed: false; retryAfterSec: number } {
+  const now = Date.now();
+  const windowStart = now - RATE_LIMIT_WINDOW_MS;
+
+  if (userRequestTimestamps.size > RATE_LIMIT_MAX_ENTRIES) {
+    for (const [key, stamps] of userRequestTimestamps.entries()) {
+      const fresh = stamps.filter((ts) => ts > windowStart);
+      if (fresh.length === 0) {
+        userRequestTimestamps.delete(key);
+      } else {
+        userRequestTimestamps.set(key, fresh);
+      }
+    }
+  }
+
+  const recent = (userRequestTimestamps.get(userId) ?? []).filter((ts) => ts > windowStart);
+  if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
+    const oldest = recent[0] ?? now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
+    userRequestTimestamps.set(userId, recent);
+    return { allowed: false, retryAfterSec };
+  }
+
+  recent.push(now);
+  userRequestTimestamps.set(userId, recent);
+  return { allowed: true };
+}
+
+function isValidApiKeyFormat(value: string): boolean {
+  return value.length >= 16 && value.length <= 128 && /^[A-Za-z0-9_-]+$/.test(value);
+}
+
 async function discoverAvailableModels(apiKey: string): Promise<string[]> {
+  if (cachedModels && cachedModels.expiresAt > Date.now()) {
+    return cachedModels.models;
+  }
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-    );
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      headers: { 'x-goog-api-key': apiKey },
+      signal: AbortSignal.timeout(15_000),
+    });
     if (!res.ok) return [];
     const data = await res.json();
     const rawModels = Array.isArray(data?.models)
@@ -41,6 +85,9 @@ async function discoverAvailableModels(apiKey: string): Promise<string[]> {
       return b.localeCompare(a);
     });
 
+    if (candidates.length > 0) {
+      cachedModels = { expiresAt: Date.now() + MODEL_CACHE_TTL_MS, models: candidates };
+    }
     return candidates;
   } catch {
     return [];
@@ -64,10 +111,14 @@ async function generateWithModel(
   | { ok: true; items: unknown[]; modelUsed: string }
   | { ok: false; fatalStatus?: number; errorText: string }
 > {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    signal: AbortSignal.timeout(45_000),
     body: JSON.stringify({
       contents: [
         {
@@ -154,6 +205,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const rateLimit = checkUserRateLimit(user.id);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: `Çok fazla PDF analiz isteği gönderildi. Lütfen ${rateLimit.retryAfterSec} saniye sonra tekrar deneyin.`,
+        },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(rateLimit.retryAfterSec) },
+        }
+      );
+    }
+
     let body: Record<string, unknown>;
     try {
       body = (await req.json()) as Record<string, unknown>;
@@ -164,8 +228,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const headerKey = req.headers.get('x-gemini-api-key')?.trim();
-    const apiKey = process.env.GEMINI_API_KEY?.trim() || headerKey;
+    const serverKey = process.env.GEMINI_API_KEY?.trim() || '';
+    const allowClientKey = process.env.ALLOW_CLIENT_GEMINI_KEY !== 'false';
+    const rawHeaderKey = allowClientKey ? req.headers.get('x-gemini-api-key')?.trim() || '' : '';
+    if (!serverKey && rawHeaderKey && !isValidApiKeyFormat(rawHeaderKey)) {
+      return NextResponse.json(
+        { error: 'Geçersiz Gemini API anahtarı biçimi.' },
+        { status: 400 }
+      );
+    }
+    const apiKey = serverKey || rawHeaderKey;
 
     if (!apiKey) {
       return NextResponse.json(
