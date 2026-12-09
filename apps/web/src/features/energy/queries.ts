@@ -38,6 +38,8 @@ export type RecentReadingRow = {
   reading_date: string;
   meter_id: string;
   consumption: number;
+  inductive_percent?: number | null;
+  capacitive_percent?: number | null;
   meters?: {
     name: string;
     meter_type: 'electric' | 'mechanical';
@@ -75,10 +77,25 @@ export type ReadingWithMeter = MeterReading & {
   } | null;
 };
 
+export function getEnergyMonthBounds(year: number, month: number): {
+  periodStart: string;
+  periodEnd: string;
+} {
+  const safeMonth = Math.min(12, Math.max(1, Math.trunc(month)));
+  const safeYear = Math.trunc(year);
+  const nextYear = safeMonth === 12 ? safeYear + 1 : safeYear;
+  const nextMonth = safeMonth === 12 ? 1 : safeMonth + 1;
+  return {
+    periodStart: `${safeYear}-${String(safeMonth).padStart(2, '0')}-01T00:00:00+03:00`,
+    periodEnd: `${nextYear}-${String(nextMonth).padStart(2, '0')}-01T00:00:00+03:00`,
+  };
+}
+
 export async function fetchEnergyOverview(year: number, month: number) {
   const supabase = createClient();
-  const since = new Date();
-  since.setDate(since.getDate() - 30);
+  const { periodStart, periodEnd } = getEnergyMonthBounds(year, month);
+  const now = new Date();
+  const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1;
 
   const [sumRes, recRes, healthRes, anomRes] = await Promise.all([
     supabase.rpc('rpc_energy_dashboard_summary', {
@@ -88,19 +105,23 @@ export async function fetchEnergyOverview(year: number, month: number) {
     supabase
       .from('meter_readings')
       .select(
-        'reading_date, meter_id, consumption, meters!inner(name, meter_type, category, deleted_at)'
+        'reading_date, meter_id, consumption, inductive_percent, capacitive_percent, meters!inner(name, meter_type, category, deleted_at)'
       )
       .is('meters.deleted_at', null)
-      .gte('reading_date', since.toISOString())
+      .gte('reading_date', periodStart)
+      .lt('reading_date', periodEnd)
       .order('reading_date', { ascending: true })
-      .limit(1000),
+      .limit(2000),
     supabase.rpc('rpc_get_energy_reading_health', {
       p_year: year,
       p_month: month,
     }),
-    supabase.rpc('rpc_get_energy_anomalies', { p_threshold_pct: 35 }),
+    isCurrentMonth
+      ? supabase.rpc('rpc_get_energy_anomalies', { p_threshold_pct: 35 })
+      : Promise.resolve({ data: [], error: null }),
   ]);
   if (sumRes.error) throw sumRes.error;
+  if (recRes.error) throw recRes.error;
 
   const healthAll: ReadingHealthItem[] =
     !healthRes.error && Array.isArray(healthRes.data)

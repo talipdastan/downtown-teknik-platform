@@ -45,6 +45,8 @@ type RecentReadingRow = {
   reading_date: string;
   meter_id: string;
   consumption: number;
+  inductive_percent?: number | null;
+  capacitive_percent?: number | null;
   meters?: {
     name: string;
     meter_type: 'electric' | 'mechanical';
@@ -82,6 +84,21 @@ function categoryLabel(cat: string): string {
   if (cat === 'gas') return 'Doğalgaz';
   if (cat === 'cooling') return 'Soğutma';
   return 'Diğer';
+}
+
+function toIstanbulDateKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Istanbul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(d);
+  const y = parts.find((p) => p.type === 'year')?.value ?? '';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '';
+  const day = parts.find((p) => p.type === 'day')?.value ?? '';
+  return y && m && day ? `${y}-${m}-${day}` : iso.slice(0, 10);
 }
 
 function buildTrendSvgMarkup(
@@ -165,11 +182,40 @@ export default function EnergyOverviewPage() {
     queryFn: () => fetchEnergyOverview(year, month),
   });
 
-  const items = useMemo(() => summaryQuery.data?.items ?? [], [summaryQuery.data]);
-  const recentReadings = useMemo(
+  const rawItems = useMemo(() => summaryQuery.data?.items ?? [], [summaryQuery.data]);
+  const recentReadings = useMemo<RecentReadingRow[]>(
     () => summaryQuery.data?.recentReadings ?? [],
     [summaryQuery.data]
   );
+  const items = useMemo<DashboardItem[]>(() => {
+    const latestByMeter = new Map<string, RecentReadingRow>();
+    for (const r of recentReadings) {
+      const prev = latestByMeter.get(r.meter_id);
+      if (
+        !prev ||
+        new Date(r.reading_date).getTime() >= new Date(prev.reading_date).getTime()
+      ) {
+        latestByMeter.set(r.meter_id, r);
+      }
+    }
+
+    return rawItems.map((item) => {
+      const periodLatest = latestByMeter.get(item.meter_id);
+      const isElec = item.meter_type === 'electric';
+      return {
+        ...item,
+        latest_reading_date: periodLatest?.reading_date ?? null,
+        latest_consumption:
+          periodLatest !== undefined ? Number(periodLatest.consumption || 0) : null,
+        latest_inductive_percent: isElec
+          ? periodLatest?.inductive_percent ?? null
+          : null,
+        latest_capacitive_percent: isElec
+          ? periodLatest?.capacitive_percent ?? null
+          : null,
+      };
+    });
+  }, [rawItems, recentReadings]);
   const totalHealthMeters = summaryQuery.data?.totalHealthMeters ?? 0;
   const unreadMeters = useMemo(
     () => summaryQuery.data?.unreadMeters ?? [],
@@ -223,7 +269,7 @@ export default function EnergyOverviewPage() {
     [items]
   );
 
-  // Son 30 gün okuma ortalamasına göre > 1.5x sıçrama gösteren sayaçlar
+  // Seçili ay okuma ortalamasına göre > 1.5x sıçrama gösteren sayaçlar
   const anomalyRows = useMemo(() => {
     const grouped = new Map<
       string,
@@ -277,13 +323,13 @@ export default function EnergyOverviewPage() {
     return alerts.sort((a, b) => b.ratio - a.ratio);
   }, [recentReadings]);
 
-  // Seçili kategori için son 30 gün günlük tüketim serisi
+  // Seçili kategori için seçilen aya ait günlük tüketim serisi
   const trendSeries = useMemo(() => {
     const dayMap = new Map<string, number>();
     for (const r of recentReadings) {
       const cat = r.meters?.category;
       if (cat !== trendCat) continue;
-      const key = r.reading_date.slice(0, 10);
+      const key = toIstanbulDateKey(r.reading_date);
       dayMap.set(key, (dayMap.get(key) ?? 0) + Number(r.consumption || 0));
     }
 
@@ -326,9 +372,10 @@ export default function EnergyOverviewPage() {
     ];
     const exportRows: ReportCell[][] = items.map((item) => {
       const isElec = item.meter_type === 'electric';
+      const hasPeriodReading = item.latest_reading_date !== null;
       const ind = Number(item.latest_inductive_percent || 0);
       const cap = Number(item.latest_capacitive_percent || 0);
-      const penalty = isElec && (ind > 20 || cap > 15);
+      const penalty = isElec && hasPeriodReading && (ind > 20 || cap > 15);
       return [
         item.meter_name,
         isElec ? 'Elektrik' : 'Mekanik',
@@ -340,9 +387,9 @@ export default function EnergyOverviewPage() {
         formatDateTime(item.latest_reading_date),
         Number(Number(item.monthly_total_consumption || 0).toFixed(2)),
         isElec ? 'kWh' : 'm³',
-        isElec ? ind : '-',
-        isElec ? cap : '-',
-        isElec ? (penalty ? 'Ceza Sınırı Aşıldı' : 'Normal') : '-',
+        isElec && hasPeriodReading ? ind : '-',
+        isElec && hasPeriodReading ? cap : '-',
+        isElec && hasPeriodReading ? (penalty ? 'Ceza Sınırı Aşıldı' : 'Normal') : '-',
       ];
     });
     return { headers, exportRows };
@@ -377,7 +424,7 @@ export default function EnergyOverviewPage() {
           tone: 'slate',
         },
       ],
-      chartTitle: `Son 30 Günlük ${meta.label} Tüketim Trendi (${meta.unit})`,
+      chartTitle: `${MONTHS[month - 1]} ${year} Günlük ${meta.label} Tüketim Trendi (${meta.unit})`,
       chartSvgHtml,
       headers,
       rows: exportRows,
@@ -395,14 +442,17 @@ export default function EnergyOverviewPage() {
             Enerji Takip – Genel Bakış
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Aylık tüketim özeti, 30 günlük trend, reaktif güç & anomali monitörü.
+            Seçili aya ait tüketim özeti, günlük trend, reaktif güç & anomali monitörü.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={month}
-            onChange={(e) => setMonth(Number(e.target.value))}
+            onChange={(e) => {
+              setMonth(Number(e.target.value));
+              setHoveredDay(null);
+            }}
             className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800"
           >
             {MONTHS.map((m, idx) => (
@@ -414,7 +464,10 @@ export default function EnergyOverviewPage() {
           <input
             type="number"
             value={year}
-            onChange={(e) => setYear(Number(e.target.value) || now.getFullYear())}
+            onChange={(e) => {
+              setYear(Number(e.target.value) || now.getFullYear());
+              setHoveredDay(null);
+            }}
             className="w-20 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800"
           />
           <Link
@@ -654,7 +707,7 @@ export default function EnergyOverviewPage() {
                 Anormal Tüketim Artışı ({anomalyRows.length} Sayaç)
               </div>
               <p className="mt-0.5 text-xs text-amber-700">
-                Son 30 günlük ortalamanın 1,5 katını aşan son günlük okumalar
+                {MONTHS[month - 1]} {year} dönemi günlük ortalamasının 1,5 katını aşan son okumalar
               </p>
               <ul className="mt-2 space-y-1 text-xs text-amber-950">
                 {anomalyRows.map((a) => (
@@ -674,15 +727,15 @@ export default function EnergyOverviewPage() {
         </div>
       )}
 
-      {/* Son 30 Günlük Tüketim Trend Grafiği */}
+      {/* Seçili Aya Ait Günlük Tüketim Trend Grafiği */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-navy">
-              Son 30 Günlük Tüketim Trendi ({TREND_META[trendCat].label})
+              {MONTHS[month - 1]} {year} Günlük Tüketim Trendi ({TREND_META[trendCat].label})
             </h2>
             <p className="text-xs text-slate-500">
-              30 Gün Toplam: <strong>{fmt(trendSeries.total)} {TREND_META[trendCat].unit}</strong>{' '}
+              Dönem Toplam: <strong>{fmt(trendSeries.total)} {TREND_META[trendCat].unit}</strong>{' '}
               · Günlük Ort.: <strong>{fmt(trendSeries.avg)} {TREND_META[trendCat].unit}</strong>
               {activeTrendPoint &&
                 ` · Seçili (${activeTrendPoint.label}): ${fmt(activeTrendPoint.value)} ${
@@ -712,7 +765,7 @@ export default function EnergyOverviewPage() {
         <div className="mt-4 overflow-x-auto">
           {trendSeries.list.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 bg-canvas p-8 text-center text-xs text-slate-400">
-              Son 30 gün içinde bu kategoriye ait okuma kaydı bulunamadı.
+              {MONTHS[month - 1]} {year} döneminde bu kategoriye ait okuma kaydı bulunamadı.
             </div>
           ) : (
             <div className="min-w-[660px]">
@@ -801,10 +854,11 @@ export default function EnergyOverviewPage() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {electricItems.map((item) => {
+                const hasPeriodReading = item.latest_reading_date !== null;
                 const ind = Number(item.latest_inductive_percent || 0);
                 const cap = Number(item.latest_capacitive_percent || 0);
-                const indHigh = ind > 20;
-                const capHigh = cap > 15;
+                const indHigh = hasPeriodReading && ind > 20;
+                const capHigh = hasPeriodReading && cap > 15;
                 return (
                   <tr key={item.meter_id} className="hover:bg-canvas/60">
                     <td className="px-4 py-3 font-bold text-navy">{item.meter_name}</td>
@@ -820,26 +874,30 @@ export default function EnergyOverviewPage() {
                       {fmt(Number(item.monthly_total_consumption || 0))} kWh
                     </td>
                     <td className="px-4 py-3 text-xs">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`rounded px-1.5 py-0.5 font-bold ${
-                            indHigh
-                              ? 'bg-red-100 text-red-700'
-                              : 'bg-slate-100 text-slate-700'
-                          }`}
-                        >
-                          İnd %{ind}
-                        </span>
-                        <span
-                          className={`rounded px-1.5 py-0.5 font-bold ${
-                            capHigh
-                              ? 'bg-red-100 text-red-700'
-                              : 'bg-slate-100 text-slate-700'
-                          }`}
-                        >
-                          Kap %{cap}
-                        </span>
-                      </div>
+                      {hasPeriodReading ? (
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-bold ${
+                              indHigh
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            İnd %{ind}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-bold ${
+                              capHigh
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            Kap %{cap}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
                     </td>
                   </tr>
                 );
