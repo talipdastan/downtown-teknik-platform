@@ -177,18 +177,34 @@ class WorkOrderView {
     final floor = _asMap(location?['floors']);
     final category = _asMap(ticket?['categories']);
 
+    final floorName = (floor?['name'] as String?)?.trim();
+    final locationName = (location?['name'] as String?)?.trim();
+    final customLocation = (ticket?['custom_location'] as String?)?.trim();
+    final categoryName = (category?['name'] as String?)?.trim();
+    final customCategory = (ticket?['custom_category'] as String?)?.trim();
+
     final parts = <String>[
-      if (floor?['name'] is String) floor!['name'] as String,
-      if (location?['name'] is String) location!['name'] as String,
+      if (floorName != null && floorName.isNotEmpty) floorName,
+      if (locationName != null && locationName.isNotEmpty) locationName,
     ];
+    final resolvedLocation = parts.isNotEmpty
+        ? parts.join(' - ')
+        : (customLocation != null && customLocation.isNotEmpty
+            ? customLocation
+            : null);
+    final resolvedCategory = (categoryName != null && categoryName.isNotEmpty)
+        ? categoryName
+        : (customCategory != null && customCategory.isNotEmpty
+            ? customCategory
+            : null);
 
     return WorkOrderView(
       order: WorkOrderModel.fromJson(json),
       ticketDescription: ticket?['description'] as String?,
       ticketPriority: ticket?['priority'] as String?,
       ticketStatus: ticket?['status'] as String?,
-      locationLabel: parts.isEmpty ? null : parts.join(' - '),
-      categoryName: category?['name'] as String?,
+      locationLabel: resolvedLocation,
+      categoryName: resolvedCategory,
     );
   }
 }

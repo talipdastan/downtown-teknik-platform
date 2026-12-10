@@ -14,7 +14,7 @@ const String _ticketSelect =
     '*, profiles(full_name), locations(name, floors(name)), categories(name), equipments(code, name)';
 
 const String _workOrderSelect =
-    '*, tickets(ticket_number, description, priority, status, locations(name, floors(name)), categories(name)), departments(name)';
+    '*, tickets(ticket_number, description, priority, status, custom_location, custom_category, locations(name, floors(name)), categories(name)), departments(name)';
 
 // ---------- Açılır liste verileri (gerçek tablolar) ----------
 

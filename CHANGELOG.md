@@ -4,6 +4,24 @@ Tüm önemli mimari kararlar, aşama teslimatları ve sürüm değişiklikleri b
 
 ---
 
+## [CHG-002] – 2026-12-10 (Mobil "Bana Atanan İşler" Lokasyon / Mahal Boş Görünme Hatası)
+- **İstek ve iş gerekçesi:** Mobil uygulamada "Bana Atanan İşler" ve "İş Emri Detayı" ekranlarında Lokasyon / Mahal bilgisinin boş (`-`) görünmesi sorununun giderilmesi.
+- **Kök neden:** `_workOrderSelect` sorgusu `tickets.custom_location` (ve `custom_category`) alanlarını çekmiyordu ve `WorkOrderView.fromJson` kayıtlı `locations` ilişkisi boş olduğunda (`Diğer` mahal girildiğinde veya silinen mahal metne çevrildiğinde) `custom_location` değerine geri düşmüyordu.
+- **Etkilenen alanlar:** `apps/mobile/lib/features/work_tracking/providers/data_providers.dart`, `apps/mobile/lib/features/work_tracking/data/models/extra_models.dart`, `apps/mobile/test/work_order_view_test.dart`. Veritabanı şeması, RLS veya API değişmez.
+- **Test kanıtı:** `flutter analyze` (0 uyarı/hata) ve `flutter test test/work_order_view_test.dart` (3/3 geçti, 2026-12-10).
+- **Durum:** Uygulandı ve doğrulandı; canlı APK derleme/yayın için ayrı kullanıcı onayı bekleniyor.
+
+---
+
+## [CHG-001] – 2026-12-09 (Linux Sunucuda Günlük Otomatik Supabase Veritabanı Yedekleme)
+- **İstek ve iş gerekçesi:** Supabase ücretsiz planda otomatik yedekleme bulunmadığından canlı veritabanının her gece 00:00'da Linux sunucuya yedeklenmesi ve 30 gün saklanması (ek olarak 7 gün hareketsizlik duraklatmasını önler).
+- **Etkilenen alanlar:** Operasyon/altyapı betikleri (`scripts/backup_supabase_db.sh`, `scripts/backup.env.example`, `docs/SUNUCU_YEDEKLEME_KILAVUZU.md`). Uygulama kodu, ekranlar, API veya veritabanı şeması değişmez.
+- **Güvenlik / veri / ücret etkisi:** Ek ücret yok. Veritabanı parolası yalnızca sunucudaki `chmod 600` gizli dosyada tutulur, Git'e girmez. Yalnızca yeni yedek bütünlük kontrolünden (`gzip -t`) geçerse 30 günden eski dosyalar temizlenir.
+- **Test ihtiyacı:** Linux sunucuda `postgresql-client-17` kurulumu sonrası manuel deneme çalıştırması, `gzip -t` kontrolü ve `cron` doğrulaması (henüz sunucuda çalıştırılmadı — `TEST EDİLEMEDİ`).
+- **Durum:** Betik ve kurulum kılavuzu hazır; canlı sunucuya bağlanmak/kurmak için kullanıcı onayı bekleniyor.
+
+---
+
 ## [1.0.0-live] – 2026-11-19 (Canlı Supabase Ortam Kurulumu ve Firebase Veri Aktarımı)
 
 ### Gerçekleştirilenler
