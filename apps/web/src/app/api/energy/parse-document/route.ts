@@ -1,73 +1,66 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerClient } from '@supabase/ssr';
-import {
-  buildBudgetsPrompt,
-  buildInvoicesPrompt,
-  ENERGY_DOC_FALLBACK_MODELS,
-  extractJsonArray,
-  isPdfMagicBytes,
-  MAX_ENERGY_PDF_BASE64_LENGTH,
-  MAX_ENERGY_PDF_BYTES,
-} from '@/core/utils/energy-document-parser';
 
-const RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000; // 5 dakika
-const RATE_LIMIT_MAX_REQUESTS = 15;
-const RATE_LIMIT_MAX_ENTRIES = 500;
-const userRequestTimestamps = new Map<string, number[]>();
+const FALLBACK_MODELS = [
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+];
 
-const MODEL_CACHE_TTL_MS = 10 * 60 * 1000; // 10 dakika
-let cachedModels: { expiresAt: number; models: string[] } | null = null;
+const VERTEX_EXPRESS_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+];
 
-function checkUserRateLimit(userId: string): { allowed: true } | { allowed: false; retryAfterSec: number } {
-  const now = Date.now();
-  const windowStart = now - RATE_LIMIT_WINDOW_MS;
+type GeminiProvider = 'aistudio' | 'vertex';
 
-  if (userRequestTimestamps.size > RATE_LIMIT_MAX_ENTRIES) {
-    for (const [key, stamps] of userRequestTimestamps.entries()) {
-      const fresh = stamps.filter((ts) => ts > windowStart);
-      if (fresh.length === 0) {
-        userRequestTimestamps.delete(key);
-      } else {
-        userRequestTimestamps.set(key, fresh);
-      }
-    }
-  }
-
-  const recent = (userRequestTimestamps.get(userId) ?? []).filter((ts) => ts > windowStart);
-  if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
-    const oldest = recent[0] ?? now;
-    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
-    userRequestTimestamps.set(userId, recent);
-    return { allowed: false, retryAfterSec };
-  }
-
-  recent.push(now);
-  userRequestTimestamps.set(userId, recent);
-  return { allowed: true };
+// AI Studio (hem eski AIza... hem yeni AQ... anahtarları) için generativelanguage.googleapis.com kullanılır.
+// Yalnızca Vertex AI Express'e özel AQ... anahtarları için aiplatform.googleapis.com fallback'i bulunur.
+function buildModelsUrl(apiKey: string, provider: GeminiProvider): string {
+  return provider === 'vertex'
+    ? `https://aiplatform.googleapis.com/v1/publishers/google/models?key=${encodeURIComponent(apiKey)}`
+    : `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
 }
 
-function isValidApiKeyFormat(value: string): boolean {
-  return value.length >= 16 && value.length <= 128 && /^[A-Za-z0-9_-]+$/.test(value);
+function buildGenerateContentUrl(
+  model: string,
+  apiKey: string,
+  provider: GeminiProvider
+): string {
+  return provider === 'vertex'
+    ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`
+    : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
 }
 
-async function discoverAvailableModels(apiKey: string): Promise<string[]> {
-  if (cachedModels && cachedModels.expiresAt > Date.now()) {
-    return cachedModels.models;
-  }
+async function discoverAvailableModels(
+  apiKey: string,
+  provider: GeminiProvider
+): Promise<string[]> {
   try {
-    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
-      headers: { 'x-goog-api-key': apiKey },
-      signal: AbortSignal.timeout(15_000),
-    });
+    const res = await fetch(buildModelsUrl(apiKey, provider));
     if (!res.ok) return [];
     const data = await res.json();
-    const rawModels = Array.isArray(data?.models)
-      ? (data.models as Array<{ name?: string; supportedGenerationMethods?: string[] }>)
-      : [];
+    const rawModels: Array<{ name?: string; supportedGenerationMethods?: string[] }> =
+      Array.isArray(data?.models)
+        ? data.models
+        : Array.isArray(data?.publisherModels)
+          ? data.publisherModels
+          : [];
 
     const candidates = rawModels
-      .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
-      .map((m) => String(m.name ?? '').replace(/^models\//, ''))
+      .filter((m) => {
+        const methods = m.supportedGenerationMethods;
+        return !methods || methods.includes('generateContent');
+      })
+      .map((m) =>
+        String(m.name ?? '')
+          .replace(/^publishers\/google\/models\//, '')
+          .replace(/^models\//, '')
+      )
       .filter(
         (name) =>
           name.startsWith('gemini-') &&
@@ -78,6 +71,7 @@ async function discoverAvailableModels(apiKey: string): Promise<string[]> {
           !name.includes('robotics')
       );
 
+    // Flash modellerini önceliklendir
     candidates.sort((a, b) => {
       const aFlash = a.includes('flash') ? 0 : 1;
       const bFlash = b.includes('flash') ? 0 : 1;
@@ -85,13 +79,86 @@ async function discoverAvailableModels(apiKey: string): Promise<string[]> {
       return b.localeCompare(a);
     });
 
-    if (candidates.length > 0) {
-      cachedModels = { expiresAt: Date.now() + MODEL_CACHE_TTL_MS, models: candidates };
-    }
     return candidates;
   } catch {
     return [];
   }
+}
+
+type MeterHint = {
+  name: string;
+  meterNo?: string | null;
+  contractNo?: string | null;
+  eicCode?: string | null;
+  tekilCode?: string | null;
+  subscriberNo?: string | null;
+};
+
+function buildInvoicesPrompt(onlyRegistered: boolean, meters: MeterHint[]): string {
+  const filters = meters
+    .map((m) => {
+      const parts: string[] = [];
+      if (m.eicCode) parts.push(`EIC:${m.eicCode}`);
+      if (m.tekilCode) parts.push(`Tekil:${m.tekilCode}`);
+      if (m.subscriberNo) parts.push(`Abone:${m.subscriberNo}`);
+      if (m.meterNo) parts.push(`Sayaç:${m.meterNo}`);
+      if (m.contractNo) parts.push(`Sözleşme:${m.contractNo}`);
+      return parts.length ? `- ${m.name} (${parts.join(', ')})` : null;
+    })
+    .filter((x): x is string => Boolean(x));
+
+  const filterInstruction =
+    onlyRegistered && filters.length > 0
+      ? `\nÖNEMLİ FİLTRE KURALI:\nSadece aşağıdaki kayıtlı sayaçlardan birine eşleşen faturaları JSON dizisine ekle, harici faturaları atla:\n${filters.join('\n')}\n`
+      : '';
+
+  return `Sen bir AVM enerji fatura analiz uzmanısın. Ekteki PDF dosyasındaki elektrik, doğalgaz ve su faturalarını çıkar.
+${filterInstruction}
+Sadece geçerli bir JSON dizisi (array) döndür. Her eleman şu alanlara sahip olsun:
+- "provider": string
+- "utilityType": "electric" | "gas" | "water"
+- "invoiceType": "normal" | "late_fee"
+- "invoiceNo": string | null
+- "invoiceDate": "YYYY-MM-DD" | null
+- "year": integer
+- "month": integer (1-12)
+- "meterNo": string | null
+- "contractNo": string | null
+- "subscriberNo": string | null
+- "eicCode": string | null
+- "tekilCode": string | null
+- "addressHint": string | null
+- "consumption": number
+- "amountTL": number
+- "inductivePenaltyTL": number
+- "capacitivePenaltyTL": number
+
+Kurallar: Binlik ayırıcı noktayı kaldır, ondalık virgülü noktaya çevir. Markdown veya açıklama ekleme, sadece JSON array döndür.`;
+}
+
+function buildBudgetsPrompt(targetYear: number): string {
+  return `Sen bir AVM enerji bütçe analiz uzmanısın. Ekteki PDF dosyasındaki Elektrik, Doğalgaz ve Su için aylık bütçe ve/veya önceki yıl verilerini çıkar.
+Sadece geçerli bir JSON dizisi (array) döndür. Her eleman şu alanlara sahip olsun:
+- "utilityType": "electric" | "gas" | "water"
+- "month": integer (1-12)
+- "budgetConsumption": number (${targetYear} bütçe miktarı, yoksa 0)
+- "budgetTL": number (${targetYear} bütçe tutarı TL, yoksa 0)
+- "prevYearConsumption": number (önceki yıl tüketim, yoksa 0)
+- "prevYearTL": number (önceki yıl tutar TL, yoksa 0)
+
+Kurallar: Türkçe sayılarda binlik noktayı kaldır, ondalık virgülü noktaya çevir. Sadece JSON array döndür.`;
+}
+
+function extractJsonArray(rawText: string): unknown[] {
+  const cleaned = rawText
+    .replace(/```json/gi, '')
+    .replace(/```/g, '')
+    .trim();
+  const start = cleaned.indexOf('[');
+  const end = cleaned.lastIndexOf(']');
+  if (start === -1 || end === -1 || end < start) return [];
+  const parsed = JSON.parse(cleaned.slice(start, end + 1));
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function isInvalidApiKeyError(status: number, errText: string): boolean {
@@ -105,26 +172,24 @@ function isInvalidApiKeyError(status: number, errText: string): boolean {
 async function generateWithModel(
   model: string,
   apiKey: string,
+  provider: GeminiProvider,
   prompt: string,
   pdfBase64: string
 ): Promise<
   | { ok: true; items: unknown[]; modelUsed: string }
   | { ok: false; fatalStatus?: number; errorText: string }
 > {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const endpoint = buildGenerateContentUrl(model, apiKey, provider);
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    signal: AbortSignal.timeout(45_000),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       contents: [
         {
+          role: 'user',
           parts: [
             { text: prompt },
-            { inline_data: { mime_type: 'application/pdf', data: pdfBase64 } },
+            { inlineData: { mimeType: 'application/pdf', data: pdfBase64 } },
           ],
         },
       ],
@@ -137,17 +202,25 @@ async function generateWithModel(
 
   if (!res.ok) {
     const errText = await res.text();
-    console.error(`[api/energy/parse-document] ${model} failed HTTP ${res.status}`);
+    let detail = errText.slice(0, 220);
+    try {
+      const parsed = JSON.parse(errText);
+      if (parsed?.error?.message) {
+        detail = String(parsed.error.message);
+      }
+    } catch {
+      // ham metni kullan
+    }
     if (isInvalidApiKeyError(res.status, errText)) {
       return {
         ok: false,
         fatalStatus: res.status,
-        errorText: `Gemini API anahtarı geçersiz veya yetkisiz (${res.status}).`,
+        errorText: `Gemini API anahtarı geçersiz veya yetkisiz (${res.status}): ${detail}`,
       };
     }
     return {
       ok: false,
-      errorText: `PDF analiz servisi geçici hata döndürdü (HTTP ${res.status}).`,
+      errorText: `Gemini (${model}) HTTP ${res.status}: ${detail}`,
     };
   }
 
@@ -163,87 +236,15 @@ async function generateWithModel(
 
 export async function POST(req: NextRequest) {
   try {
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    if (!supabaseUrl || !supabaseAnonKey) {
-      return NextResponse.json(
-        { error: 'Sunucu Supabase yapılandırması eksik.' },
-        { status: 500 }
-      );
-    }
-
-    const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
-      cookies: {
-        getAll() {
-          return req.cookies.getAll();
-        },
-        setAll() {},
-      },
-    });
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) {
-      return NextResponse.json(
-        { error: 'Bu işlem için oturum açmanız gerekiyor.' },
-        { status: 401 }
-      );
-    }
-
-    // Enerji yönetim yetkisi kontrolü (Edge Function ile birebir tutarlı)
-    const { data: canManage, error: permErr } = await supabase.rpc(
-      'has_module_permission',
-      {
-        p_module: 'energy',
-        p_permission: 'manage',
-      }
-    );
-    if (permErr || canManage !== true) {
-      return NextResponse.json(
-        { error: 'Erişim engellendi: Enerji yönetim yetkiniz yok.' },
-        { status: 403 }
-      );
-    }
-
-    const rateLimit = checkUserRateLimit(user.id);
-    if (!rateLimit.allowed) {
-      return NextResponse.json(
-        {
-          error: `Çok fazla PDF analiz isteği gönderildi. Lütfen ${rateLimit.retryAfterSec} saniye sonra tekrar deneyin.`,
-        },
-        {
-          status: 429,
-          headers: { 'Retry-After': String(rateLimit.retryAfterSec) },
-        }
-      );
-    }
-
-    let body: Record<string, unknown>;
-    try {
-      body = (await req.json()) as Record<string, unknown>;
-    } catch {
-      return NextResponse.json(
-        { error: 'Geçersiz JSON istek gövdesi.' },
-        { status: 400 }
-      );
-    }
-
-    const serverKey = process.env.GEMINI_API_KEY?.trim() || '';
-    const allowClientKey = process.env.ALLOW_CLIENT_GEMINI_KEY !== 'false';
-    const rawHeaderKey = allowClientKey ? req.headers.get('x-gemini-api-key')?.trim() || '' : '';
-    if (!serverKey && rawHeaderKey && !isValidApiKeyFormat(rawHeaderKey)) {
-      return NextResponse.json(
-        { error: 'Geçersiz Gemini API anahtarı biçimi.' },
-        { status: 400 }
-      );
-    }
-    const apiKey = serverKey || rawHeaderKey;
+    const body = await req.json();
+    const headerKey = req.headers.get('x-gemini-api-key')?.trim();
+    const apiKey = headerKey || process.env.GEMINI_API_KEY?.trim();
 
     if (!apiKey) {
       return NextResponse.json(
         {
           error:
-            'Gemini API anahtarı tanımlı değil. Lütfen sayfadaki "Gemini API Ayarı" bölümüne anahtarınızı girin veya apps/web/.env.local dosyasına GEMINI_API_KEY ekleyin.',
+            'Gemini API anahtarı tanımlı değil. Lütfen sayfadaki "Gemini API Ayarı" bölümüne anahtarınızı girin (AI Studio AIza... veya Vertex AI Express AQ...) veya apps/web/.env.local dosyasına GEMINI_API_KEY ekleyin.',
         },
         { status: 400 }
       );
@@ -256,30 +257,9 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    if (pdfBase64.length > MAX_ENERGY_PDF_BASE64_LENGTH) {
-      return NextResponse.json(
-        { error: 'PDF boyutu 15 MB üst sınırını aşıyor.' },
-        { status: 413 }
-      );
-    }
-
-    const pdfBytes = Buffer.from(pdfBase64, 'base64');
-    if (pdfBytes.length === 0 || pdfBytes.length > MAX_ENERGY_PDF_BYTES) {
-      return NextResponse.json(
-        { error: 'PDF boyutu geçersiz veya 15 MB üst sınırını aşıyor.' },
-        { status: 413 }
-      );
-    }
-    if (!isPdfMagicBytes(pdfBytes)) {
-      return NextResponse.json(
-        { error: 'Yalnızca geçerli PDF (%PDF-) dosyaları kabul edilir.' },
-        { status: 400 }
-      );
-    }
 
     const mode = body.mode === 'budgets' ? 'budgets' : 'invoices';
-    const targetYear =
-      Number(body.targetYear || body.year) || new Date().getFullYear();
+    const targetYear = Number(body.targetYear || body.year) || new Date().getFullYear();
     const prompt =
       mode === 'budgets'
         ? buildBudgetsPrompt(targetYear)
@@ -288,55 +268,63 @@ export async function POST(req: NextRequest) {
             Array.isArray(body.registeredMeters) ? body.registeredMeters : []
           );
 
-    let lastErr = 'Gemini API yanıt vermedi.';
-    const tried = new Set<string>();
+    const tryProvider = async (
+      provider: GeminiProvider
+    ): Promise<
+      | { ok: true; items: unknown[]; modelUsed: string }
+      | { ok: false; fatalStatus?: number; errorText: string }
+    > => {
+      let lastErr = 'Gemini API yanıt vermedi.';
+      const tried = new Set<string>();
+      const modelsToTry = provider === 'vertex' ? VERTEX_EXPRESS_MODELS : FALLBACK_MODELS;
 
-    for (const model of ENERGY_DOC_FALLBACK_MODELS) {
-      tried.add(model);
-      const attempt = await generateWithModel(model, apiKey, prompt, pdfBase64);
-      if (attempt.ok) {
-        return NextResponse.json({
-          items: attempt.items,
-          modelUsed: attempt.modelUsed,
-        });
+      for (const model of modelsToTry) {
+        tried.add(model);
+        const attempt = await generateWithModel(model, apiKey, provider, prompt, pdfBase64);
+        if (attempt.ok) return attempt;
+        if (attempt.fatalStatus) return attempt;
+        lastErr = attempt.errorText;
       }
-      if (attempt.fatalStatus) {
-        return NextResponse.json(
-          { error: attempt.errorText },
-          { status: attempt.fatalStatus }
-        );
+
+      const discovered = await discoverAvailableModels(apiKey, provider);
+      for (const model of discovered) {
+        if (tried.has(model)) continue;
+        tried.add(model);
+        const attempt = await generateWithModel(model, apiKey, provider, prompt, pdfBase64);
+        if (attempt.ok) return attempt;
+        if (attempt.fatalStatus) return attempt;
+        lastErr = attempt.errorText;
       }
-      lastErr = attempt.errorText;
+
+      return { ok: false, errorText: lastErr };
+    };
+
+    let result = await tryProvider('aistudio');
+    if (
+      !result.ok &&
+      apiKey.startsWith('AQ.') &&
+      result.fatalStatus &&
+      (result.fatalStatus === 401 || result.fatalStatus === 403)
+    ) {
+      const vertexResult = await tryProvider('vertex');
+      if (vertexResult.ok) {
+        result = vertexResult;
+      }
     }
 
-    const discovered = await discoverAvailableModels(apiKey);
-    for (const model of discovered) {
-      if (tried.has(model)) continue;
-      tried.add(model);
-      const attempt = await generateWithModel(model, apiKey, prompt, pdfBase64);
-      if (attempt.ok) {
-        return NextResponse.json({
-          items: attempt.items,
-          modelUsed: attempt.modelUsed,
-        });
-      }
-      if (attempt.fatalStatus) {
-        return NextResponse.json(
-          { error: attempt.errorText },
-          { status: attempt.fatalStatus }
-        );
-      }
-      lastErr = attempt.errorText;
+    if (result.ok) {
+      return NextResponse.json({ items: result.items, modelUsed: result.modelUsed });
     }
-
-    return NextResponse.json({ error: lastErr }, { status: 502 });
+    if (result.fatalStatus) {
+      return NextResponse.json({ error: result.errorText }, { status: result.fatalStatus });
+    }
+    return NextResponse.json({ error: result.errorText }, { status: 502 });
   } catch (err) {
-    console.error(
-      '[api/energy/parse-document] unhandled error:',
-      err instanceof Error ? err.message : String(err)
-    );
     return NextResponse.json(
-      { error: 'PDF analiz sırasında beklenmeyen bir sunucu hatası oluştu.' },
+      {
+        error:
+          err instanceof Error ? err.message : 'PDF analiz sırasında beklenmeyen hata.',
+      },
       { status: 500 }
     );
   }

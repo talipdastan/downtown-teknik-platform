@@ -1,8 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BarChart3,
   Droplets,
   FileDown,
   FileSpreadsheet,
@@ -12,16 +12,13 @@ import {
   Plus,
   SlidersHorizontal,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   Upload,
   X,
   Zap,
 } from 'lucide-react';
-import {
-  deleteEnergyBudget,
-  fetchEnergyBudgetsData,
-  saveEnergyBudget,
-  upsertEnergyBudgetsBatch,
-} from '@/features/energy/queries';
+import { createClient } from '@/core/supabase/client';
 import { useDashboardAuth } from '@/core/DashboardContext';
 import { hasModulePermission } from '@/core/permissions';
 import {
@@ -34,24 +31,255 @@ import {
   createDefaultEnergyReportConfig,
 } from '@/core/utils/energy-report-builder';
 import EnergyReportWizardModal from '@/components/energy/EnergyReportWizardModal';
-import { BudgetFormModal } from '@/features/energy/components/BudgetFormModal';
-import { BudgetComparisonChart } from '@/features/energy/components/BudgetComparisonChart';
-import { EnergyBudget, UtilityType } from '@/types/database';
-import {
-  arrayBufferToBase64,
-  BudgetFormState,
-  buildPrintableChartSvg,
-  ChartMetric,
-  GEMINI_STORAGE_KEY,
-  MonthlyChartPoint,
-  MONTHS,
-  parseMonth,
-  parseNumber,
-  parseUtility,
-  SHORT_MONTHS,
-  utilityLabel,
-  utilityUnit,
-} from '@/features/energy/budget-helpers';
+import { EnergyBudget, EnergyInvoice, UtilityType } from '@/types/database';
+
+const MONTHS = [
+  'Tüm Yıl',
+  'Ocak',
+  'Şubat',
+  'Mart',
+  'Nisan',
+  'Mayıs',
+  'Haziran',
+  'Temmuz',
+  'Ağustos',
+  'Eylül',
+  'Ekim',
+  'Kasım',
+  'Aralık',
+];
+
+const SHORT_MONTHS = [
+  'Oca',
+  'Şub',
+  'Mar',
+  'Nis',
+  'May',
+  'Haz',
+  'Tem',
+  'Ağu',
+  'Eyl',
+  'Eki',
+  'Kas',
+  'Ara',
+];
+
+const GEMINI_STORAGE_KEY = 'avm_tech_gemini_api_key';
+
+type ChartMetric = 'tl' | 'electric_qty' | 'gas_qty' | 'water_qty';
+
+interface MonthlyChartPoint {
+  monthNum: number;
+  shortLabel: string;
+  fullLabel: string;
+  budgetVal: number;
+  actualVal: number;
+  prevVal: number;
+  diffPct: number | null;
+  yoyPct: number | null;
+}
+
+function utilityLabel(type: string) {
+  if (type === 'electric') return 'Elektrik';
+  if (type === 'gas') return 'Doğalgaz';
+  if (type === 'water') return 'Su';
+  return type;
+}
+
+function utilityUnit(type: string) {
+  if (type === 'electric') return 'kWh';
+  return 'm³';
+}
+
+function parseUtility(raw: string): UtilityType | null {
+  const s = raw.trim().toLowerCase();
+  if (s === 'electric' || s === 'elektrik' || s.includes('elekt')) return 'electric';
+  if (s === 'gas' || s === 'doğalgaz' || s === 'dogalgaz' || s.includes('gaz')) return 'gas';
+  if (s === 'water' || s === 'su') return 'water';
+  return null;
+}
+
+function parseMonth(raw: string): number | null {
+  const s = raw.trim().toLowerCase();
+  const num = Number(s);
+  if (Number.isInteger(num) && num >= 1 && num <= 12) return num;
+  const map: Record<string, number> = {
+    ocak: 1,
+    şubat: 2,
+    subat: 2,
+    mart: 3,
+    nisan: 4,
+    mayıs: 5,
+    mayis: 5,
+    haziran: 6,
+    temmuz: 7,
+    ağustos: 8,
+    agustos: 8,
+    eylül: 9,
+    eylul: 9,
+    ekim: 10,
+    kasım: 11,
+    kasim: 11,
+    aralık: 12,
+    aralik: 12,
+  };
+  for (const [k, v] of Object.entries(map)) {
+    if (s.startsWith(k)) return v;
+  }
+  return null;
+}
+
+function parseNumber(raw: string | undefined): number {
+  if (!raw) return 0;
+  let s = raw.trim().replace(/[₺\s]/g, '');
+  if (!s) return 0;
+  // Turkish format: 125.000,50 -> 125000.50
+  if (s.includes(',') && s.includes('.')) {
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+      s = s.replace(/\./g, '').replace(',', '.');
+    } else {
+      s = s.replace(/,/g, '');
+    }
+  } else if (s.includes(',')) {
+    s = s.replace(',', '.');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const end = Math.min(i + chunkSize, bytes.length);
+    for (let j = i; j < end; j++) {
+      binary += String.fromCharCode(bytes[j]);
+    }
+  }
+  return btoa(binary);
+}
+
+function formatCompactAxis(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace('.', ',')}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}B`;
+  return String(Math.round(n));
+}
+
+function escapeSvgText(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function buildPrintableChartSvg(
+  points: MonthlyChartPoint[],
+  unitLabel: string,
+  highlightMonth: number
+): string {
+  const width = 920;
+  const height = 250;
+  const padLeft = 58;
+  const padRight = 18;
+  const padTop = 26;
+  const padBottom = 38;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const maxVal = Math.max(
+    1,
+    ...points.flatMap((p) => [p.budgetVal, p.actualVal, p.prevVal])
+  );
+  const niceMax = maxVal * 1.12;
+  const groupW = plotW / 12;
+  const barW = Math.max(8, Math.min(14, (groupW - 18) / 3));
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1]
+    .map((ratio) => {
+      const y = padTop + plotH * (1 - ratio);
+      const val = niceMax * ratio;
+      return `<line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(1)}" stroke="#E2E8F0" stroke-dasharray="3 3" />
+      <text x="${padLeft - 8}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="#64748B" font-family="Arial, sans-serif">${escapeSvgText(
+        formatCompactAxis(val)
+      )}</text>`;
+    })
+    .join('\n');
+
+  const bars = points
+    .map((p, idx) => {
+      const gx = padLeft + idx * groupW;
+      const centerX = gx + groupW / 2;
+      const startX = centerX - (barW * 3 + 6) / 2;
+      const hBudget = (p.budgetVal / niceMax) * plotH;
+      const hActual = (p.actualVal / niceMax) * plotH;
+      const hPrev = (p.prevVal / niceMax) * plotH;
+      const overBudget = p.budgetVal > 0 && p.actualVal > p.budgetVal;
+      const actualColor = overBudget ? '#DC2626' : '#0E7490';
+      const isSelected = highlightMonth === p.monthNum;
+
+      const highlightRect = isSelected
+        ? `<rect x="${(gx + 3).toFixed(1)}" y="${padTop}" width="${(groupW - 6).toFixed(
+            1
+          )}" height="${plotH}" rx="4" fill="#EFF6FF" />`
+        : '';
+
+      return `${highlightRect}
+      <rect x="${startX.toFixed(1)}" y="${(padTop + plotH - hBudget).toFixed(
+        1
+      )}" width="${barW}" height="${Math.max(1, hBudget).toFixed(
+        1
+      )}" rx="2" fill="#17365D" />
+      <rect x="${(startX + barW + 3).toFixed(1)}" y="${(
+        padTop +
+        plotH -
+        hActual
+      ).toFixed(1)}" width="${barW}" height="${Math.max(1, hActual).toFixed(
+        1
+      )}" rx="2" fill="${actualColor}" />
+      <rect x="${(startX + (barW + 3) * 2).toFixed(1)}" y="${(
+        padTop +
+        plotH -
+        hPrev
+      ).toFixed(1)}" width="${barW}" height="${Math.max(1, hPrev).toFixed(
+        1
+      )}" rx="2" fill="#94A3B8" />
+      <text x="${centerX.toFixed(1)}" y="${height - 16}" text-anchor="middle" font-size="10.5" font-weight="${
+        isSelected ? '700' : '600'
+      }" fill="${isSelected ? '#17365D' : '#475569'}" font-family="Arial, sans-serif">${
+        p.shortLabel
+      }</text>`;
+    })
+    .join('\n');
+
+  const legend = `
+    <g transform="translate(${padLeft}, 8)">
+      <rect x="0" y="0" width="10" height="10" rx="2" fill="#17365D"/><text x="14" y="9" font-size="10" font-weight="700" fill="#334155" font-family="Arial, sans-serif">Bütçe (${escapeSvgText(unitLabel)})</text>
+      <rect x="115" y="0" width="10" height="10" rx="2" fill="#0E7490"/><text x="129" y="9" font-size="10" font-weight="700" fill="#334155" font-family="Arial, sans-serif">Gerçekleşen (Bütçe İçi)</text>
+      <rect x="275" y="0" width="10" height="10" rx="2" fill="#DC2626"/><text x="289" y="9" font-size="10" font-weight="700" fill="#334155" font-family="Arial, sans-serif">Gerçekleşen (Bütçe Aşımı)</text>
+      <rect x="460" y="0" width="10" height="10" rx="2" fill="#94A3B8"/><text x="474" y="9" font-size="10" font-weight="700" fill="#334155" font-family="Arial, sans-serif">Önceki Yıl</text>
+    </g>`;
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">
+    ${legend}
+    ${gridLines}
+    <line x1="${padLeft}" y1="${padTop + plotH}" x2="${width - padRight}" y2="${
+    padTop + plotH
+  }" stroke="#CBD5E1" stroke-width="1.2" />
+    ${bars}
+  </svg>`;
+}
+
+interface BudgetFormState {
+  id: string | null;
+  period_year: string;
+  period_month: string;
+  utility_type: UtilityType;
+  budget_consumption: string;
+  budget_tl: string;
+  prev_year_consumption: string;
+  prev_year_tl: string;
+}
 
 export default function EnergyBudgetsPage() {
   const { profile } = useDashboardAuth();
@@ -64,8 +292,10 @@ export default function EnergyBudgetsPage() {
   const [chartMetric, setChartMetric] = useState<ChartMetric>('tl');
   const [hoveredMonth, setHoveredMonth] = useState<number | null>(null);
 
-  const queryClient = useQueryClient();
+  const [budgets, setBudgets] = useState<EnergyBudget[]>([]);
+  const [invoices, setInvoices] = useState<EnergyInvoice[]>([]);
   const [showReportWizard, setShowReportWizard] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -81,25 +311,42 @@ export default function EnergyBudgetsPage() {
 
   useEffect(() => {
     try {
-      const saved = window.sessionStorage.getItem(GEMINI_STORAGE_KEY);
+      const saved = localStorage.getItem(GEMINI_STORAGE_KEY);
       if (saved) setGeminiKey(saved);
     } catch {
       // ignore storage errors
     }
   }, []);
 
-  const { data: budgetData, isLoading: loading } = useQuery({
-    queryKey: ['energy', 'budgets', year],
-    placeholderData: (prev) => prev,
-    queryFn: () => fetchEnergyBudgetsData(year),
-  });
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const supabase = createClient();
+      const [bRes, iRes] = await Promise.all([
+        supabase
+          .from('energy_budgets')
+          .select('*')
+          .eq('period_year', year)
+          .order('period_month')
+          .order('utility_type'),
+        supabase.from('energy_invoices').select('*').eq('period_year', year),
+      ]);
+      if (bRes.error) throw bRes.error;
+      setBudgets((bRes.data as EnergyBudget[]) ?? []);
+      if (iRes.data) setInvoices(iRes.data as EnergyInvoice[]);
+    } catch (err) {
+      setMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Bütçe verisi alınamadı.',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [year]);
 
-  const budgets = useMemo(() => budgetData?.budgets ?? [], [budgetData]);
-  const invoices = useMemo(() => budgetData?.invoices ?? [], [budgetData]);
-
-  const loadAll = async () => {
-    await queryClient.invalidateQueries({ queryKey: ['energy', 'budgets', year] });
-  };
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
 
   const fmtTl = (n: number) =>
     new Intl.NumberFormat('tr-TR', {
@@ -356,10 +603,10 @@ export default function EnergyBudgetsPage() {
     try {
       const trimmed = geminiKey.trim();
       if (trimmed) {
-        window.sessionStorage.setItem(GEMINI_STORAGE_KEY, trimmed);
-        setMsg({ type: 'ok', text: 'Gemini API anahtarı yalnızca bu oturum için kaydedildi.' });
+        localStorage.setItem(GEMINI_STORAGE_KEY, trimmed);
+        setMsg({ type: 'ok', text: 'Gemini API anahtarı kaydedildi.' });
       } else {
-        window.sessionStorage.removeItem(GEMINI_STORAGE_KEY);
+        localStorage.removeItem(GEMINI_STORAGE_KEY);
         setMsg({ type: 'ok', text: 'Gemini API anahtarı temizlendi.' });
       }
       setShowKeyPanel(false);
@@ -400,6 +647,7 @@ export default function EnergyBudgetsPage() {
     setSaving(true);
     setMsg(null);
     try {
+      const supabase = createClient();
       const payload = {
         period_year: Number(formModal.period_year) || year,
         period_month: Number(formModal.period_month) || 1,
@@ -410,11 +658,20 @@ export default function EnergyBudgetsPage() {
         prev_year_tl: parseNumber(formModal.prev_year_tl),
       };
 
-      await saveEnergyBudget(formModal.id, payload);
-      setMsg({
-        type: 'ok',
-        text: formModal.id ? 'Bütçe kaydı güncellendi.' : 'Bütçe kaydı eklendi.',
-      });
+      if (formModal.id) {
+        const { error } = await supabase
+          .from('energy_budgets')
+          .update(payload)
+          .eq('id', formModal.id);
+        if (error) throw error;
+        setMsg({ type: 'ok', text: 'Bütçe kaydı güncellendi.' });
+      } else {
+        const { error } = await supabase
+          .from('energy_budgets')
+          .upsert(payload, { onConflict: 'period_year,period_month,utility_type' });
+        if (error) throw error;
+        setMsg({ type: 'ok', text: 'Bütçe kaydı eklendi.' });
+      }
       setFormModal(null);
       await loadAll();
     } catch (err) {
@@ -432,7 +689,9 @@ export default function EnergyBudgetsPage() {
     if (!window.confirm(`${label} bütçe kaydını silmek istediğinize emin misiniz?`)) return;
     setMsg(null);
     try {
-      await deleteEnergyBudget(b.id);
+      const supabase = createClient();
+      const { error } = await supabase.from('energy_budgets').delete().eq('id', b.id);
+      if (error) throw error;
       setMsg({ type: 'ok', text: `${label} bütçe kaydı silindi.` });
       await loadAll();
     } catch (err) {
@@ -487,6 +746,7 @@ export default function EnergyBudgetsPage() {
     setMsg(null);
 
     try {
+      const supabase = createClient();
       const lowerName = file.name.toLowerCase();
 
       if (lowerName.endsWith('.csv') || lowerName.endsWith('.txt')) {
@@ -536,7 +796,10 @@ export default function EnergyBudgetsPage() {
           );
         }
 
-        await upsertEnergyBudgetsBatch(rowsToUpsert);
+        const { error } = await supabase
+          .from('energy_budgets')
+          .upsert(rowsToUpsert, { onConflict: 'period_year,period_month,utility_type' });
+        if (error) throw error;
 
         setMsg({
           type: 'ok',
@@ -595,7 +858,10 @@ export default function EnergyBudgetsPage() {
           throw new Error('PDF verisi bütçe formatına dönüştürülemedi.');
         }
 
-        await upsertEnergyBudgetsBatch(rowsToUpsert);
+        const { error } = await supabase
+          .from('energy_budgets')
+          .upsert(rowsToUpsert, { onConflict: 'period_year,period_month,utility_type' });
+        if (error) throw error;
 
         setMsg({
           type: 'ok',
@@ -743,7 +1009,7 @@ export default function EnergyBudgetsPage() {
               type="password"
               value={geminiKey}
               onChange={(e) => setGeminiKey(e.target.value)}
-              placeholder="AIzaSy..."
+              placeholder="AIza... veya AQ..."
               className="min-w-[260px] flex-1 rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm focus:border-navy focus:outline-none"
             />
             <button
@@ -991,19 +1257,306 @@ export default function EnergyBudgetsPage() {
       </div>
 
       {/* Ay Bazında Grafik ve Analiz Paneli */}
-      <BudgetComparisonChart
-        year={year}
-        month={month}
-        hoveredMonth={hoveredMonth}
-        chartMetric={chartMetric}
-        chartMeta={chartMeta}
-        activeInspectPoint={activeInspectPoint}
-        fmtTl={fmtTl}
-        fmtQty={fmtQty}
-        onMetricChange={setChartMetric}
-        onHoverMonth={setHoveredMonth}
-        onSelectMonth={setMonth}
-      />
+      <div className="rounded-2xl border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-navy/10 text-navy">
+              <BarChart3 className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-base font-extrabold text-slate-900">
+                Ay Bazında Bütçe, Gerçekleşen & Geçmiş Yıl Analizi ({year})
+              </h2>
+              <p className="text-xs text-slate-500">{chartMeta.title}</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ['tl', 'Tutar (TL)'],
+                ['electric_qty', 'Elektrik (kWh)'],
+                ['gas_qty', 'Doğalgaz (m³)'],
+                ['water_qty', 'Su (m³)'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setChartMetric(key)}
+                className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                  chartMetric === key
+                    ? 'bg-turquoise text-white shadow-sm'
+                    : 'border border-slate-200 bg-canvas text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Seçili / Üzerine Gelinen Ay İnceleme Şeridi */}
+        {activeInspectPoint && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-canvas px-4 py-2.5 text-xs">
+            <div className="font-extrabold text-navy">
+              {activeInspectPoint.fullLabel} {year} Detayı:
+            </div>
+            <div className="flex flex-wrap items-center gap-4">
+              <span>
+                Bütçe:{' '}
+                <strong className="text-navy">
+                  {chartMeta.isQty
+                    ? `${fmtQty(activeInspectPoint.budgetVal)} ${chartMeta.unit}`
+                    : `${fmtTl(activeInspectPoint.budgetVal)} ₺`}
+                </strong>
+              </span>
+              <span>
+                Gerçekleşen:{' '}
+                <strong className="text-turquoise">
+                  {chartMeta.isQty
+                    ? `${fmtQty(activeInspectPoint.actualVal)} ${chartMeta.unit}`
+                    : `${fmtTl(activeInspectPoint.actualVal)} ₺`}
+                </strong>
+              </span>
+              <span>
+                Önceki Yıl:{' '}
+                <strong className="text-slate-600">
+                  {chartMeta.isQty
+                    ? `${fmtQty(activeInspectPoint.prevVal)} ${chartMeta.unit}`
+                    : `${fmtTl(activeInspectPoint.prevVal)} ₺`}
+                </strong>
+              </span>
+              <span>
+                Sapma:{' '}
+                <strong
+                  className={
+                    activeInspectPoint.diffPct === null
+                      ? 'text-slate-400'
+                      : activeInspectPoint.diffPct > 0
+                      ? 'text-red-600'
+                      : 'text-emerald-600'
+                  }
+                >
+                  {activeInspectPoint.diffPct !== null
+                    ? `${activeInspectPoint.diffPct >= 0 ? '+' : ''}${activeInspectPoint.diffPct.toFixed(1)}%`
+                    : '-'}
+                </strong>
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* 12 Aylık Gruplanmış Çubuk Grafik (SVG) */}
+        <div className="mt-4 overflow-x-auto">
+          <div className="min-w-[680px]">
+            <svg viewBox="0 0 920 250" className="h-64 w-full select-none">
+              {/* Gösterge (Legend) */}
+              <g transform="translate(58, 8)">
+                <rect x="0" y="0" width="10" height="10" rx="2" fill="#17365D" />
+                <text x="15" y="9" fontSize="11" fontWeight="700" fill="#334155">
+                  Bütçe ({chartMeta.unit})
+                </text>
+                <rect x="130" y="0" width="10" height="10" rx="2" fill="#0E7490" />
+                <text x="145" y="9" fontSize="11" fontWeight="700" fill="#334155">
+                  Gerçekleşen (Bütçe İçi)
+                </text>
+                <rect x="295" y="0" width="10" height="10" rx="2" fill="#DC2626" />
+                <text x="310" y="9" fontSize="11" fontWeight="700" fill="#334155">
+                  Gerçekleşen (Bütçe Aşımı)
+                </text>
+                <rect x="480" y="0" width="10" height="10" rx="2" fill="#94A3B8" />
+                <text x="495" y="9" fontSize="11" fontWeight="700" fill="#334155">
+                  Önceki Yıl ({year - 1})
+                </text>
+              </g>
+
+              {/* Y Ekseni Kılavuz Çizgileri */}
+              {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+                const padTop = 30;
+                const plotH = 182;
+                const y = padTop + plotH * (1 - ratio);
+                const val = chartMeta.niceMax * ratio;
+                return (
+                  <g key={ratio}>
+                    <line
+                      x1="58"
+                      y1={y}
+                      x2="902"
+                      y2={y}
+                      stroke="#E2E8F0"
+                      strokeDasharray="3 3"
+                    />
+                    <text
+                      x="50"
+                      y={y + 3}
+                      textAnchor="end"
+                      fontSize="10"
+                      fill="#64748B"
+                    >
+                      {formatCompactAxis(val)}
+                    </text>
+                  </g>
+                );
+              })}
+
+              <line x1="58" y1="212" x2="902" y2="212" stroke="#CBD5E1" strokeWidth="1.2" />
+
+              {/* 12 Ay Grupları */}
+              {chartMeta.points.map((p, idx) => {
+                const padLeft = 58;
+                const plotW = 844;
+                const padTop = 30;
+                const plotH = 182;
+                const groupW = plotW / 12;
+                const barW = 13;
+                const gx = padLeft + idx * groupW;
+                const centerX = gx + groupW / 2;
+                const startX = centerX - (barW * 3 + 6) / 2;
+
+                const hBudget = (p.budgetVal / chartMeta.niceMax) * plotH;
+                const hActual = (p.actualVal / chartMeta.niceMax) * plotH;
+                const hPrev = (p.prevVal / chartMeta.niceMax) * plotH;
+                const isOver = p.budgetVal > 0 && p.actualVal > p.budgetVal;
+                const isActive =
+                  hoveredMonth === p.monthNum || (hoveredMonth === null && month === p.monthNum);
+
+                return (
+                  <g
+                    key={p.monthNum}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredMonth(p.monthNum)}
+                    onMouseLeave={() => setHoveredMonth(null)}
+                    onClick={() => setMonth(month === p.monthNum ? 0 : p.monthNum)}
+                  >
+                    <rect
+                      x={gx + 3}
+                      y={padTop}
+                      width={groupW - 6}
+                      height={plotH}
+                      rx="6"
+                      fill={isActive ? '#EFF6FF' : 'transparent'}
+                    />
+                    <rect
+                      x={startX}
+                      y={padTop + plotH - hBudget}
+                      width={barW}
+                      height={Math.max(2, hBudget)}
+                      rx="3"
+                      fill="#17365D"
+                    />
+                    <rect
+                      x={startX + barW + 3}
+                      y={padTop + plotH - hActual}
+                      width={barW}
+                      height={Math.max(2, hActual)}
+                      rx="3"
+                      fill={isOver ? '#DC2626' : '#0E7490'}
+                    />
+                    <rect
+                      x={startX + (barW + 3) * 2}
+                      y={padTop + plotH - hPrev}
+                      width={barW}
+                      height={Math.max(2, hPrev)}
+                      rx="3"
+                      fill="#94A3B8"
+                    />
+                    {p.diffPct !== null && (
+                      <text
+                        x={centerX}
+                        y={243}
+                        textAnchor="middle"
+                        fontSize="9"
+                        fontWeight="700"
+                        fill={p.diffPct > 0 ? '#DC2626' : '#059669'}
+                      >
+                        {p.diffPct >= 0 ? '+' : ''}
+                        {p.diffPct.toFixed(0)}%
+                      </text>
+                    )}
+                    <text
+                      x={centerX}
+                      y={229}
+                      textAnchor="middle"
+                      fontSize="11"
+                      fontWeight={isActive ? '800' : '600'}
+                      fill={isActive ? '#17365D' : '#475569'}
+                    >
+                      {p.shortLabel}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+        </div>
+
+        {/* Aylık Analiz İçgörüleri */}
+        <div className="mt-4 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-3">
+          <div className="rounded-xl bg-canvas p-3">
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+              En Yüksek Sapma Ayı
+            </div>
+            {chartMeta.highestDeviationMonth ? (
+              <div className="mt-1 flex items-center gap-2">
+                {(chartMeta.highestDeviationMonth.diffPct ?? 0) > 0 ? (
+                  <TrendingUp className="h-4 w-4 text-red-600" />
+                ) : (
+                  <TrendingDown className="h-4 w-4 text-emerald-600" />
+                )}
+                <span className="text-sm font-extrabold text-slate-900">
+                  {chartMeta.highestDeviationMonth.fullLabel} (
+                  {(chartMeta.highestDeviationMonth.diffPct ?? 0) >= 0 ? '+' : ''}
+                  {(chartMeta.highestDeviationMonth.diffPct ?? 0).toFixed(1)}%)
+                </span>
+              </div>
+            ) : (
+              <div className="mt-1 text-xs text-slate-400">Karşılaştırma verisi bekleniyor</div>
+            )}
+          </div>
+
+          <div className="rounded-xl bg-canvas p-3">
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+              Geçmiş Yıl Değişimi ({year - 1} vs {year})
+            </div>
+            {chartMeta.yoyOverallPct !== null ? (
+              <div className="mt-1 text-sm font-extrabold text-slate-900">
+                <span
+                  className={
+                    chartMeta.yoyOverallPct > 0 ? 'text-red-600' : 'text-emerald-600'
+                  }
+                >
+                  {chartMeta.yoyOverallPct >= 0 ? '+' : ''}
+                  {chartMeta.yoyOverallPct.toFixed(1)}%
+                </span>{' '}
+                <span className="text-xs font-medium text-slate-500">
+                  ({chartMeta.yoyComparableCount} kıyaslanabilir ay)
+                </span>
+              </div>
+            ) : (
+              <div className="mt-1 text-xs text-slate-400">
+                Geçmiş yıl gerçekleşen baz verisi girilmemiş
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl bg-canvas p-3">
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+              Bütçe Gerçekleşme Oranı
+            </div>
+            {chartMeta.realizationRatio !== null ? (
+              <div className="mt-1 text-sm font-extrabold text-navy">
+                %{chartMeta.realizationRatio.toFixed(1)}{' '}
+                <span className="text-xs font-medium text-slate-500">
+                  ({chartMeta.underBudgetCount} ay içi · {chartMeta.overBudgetCount} ay aşım)
+                </span>
+              </div>
+            ) : (
+              <div className="mt-1 text-xs text-slate-400">Fatura gerçekleşme verisi yok</div>
+            )}
+          </div>
+        </div>
+      </div>
 
       {msg && (
         <div
@@ -1223,12 +1776,145 @@ export default function EnergyBudgetsPage() {
         </div>
       </div>
 
-      <BudgetFormModal
-        formModal={formModal}
-        setFormModal={setFormModal}
-        saving={saving}
-        onSubmit={handleSaveModal}
-      />
+      {/* Ekle / Düzenle Modal */}
+      {formModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-lg font-extrabold text-slate-900">
+                {formModal.id ? 'Bütçe Kaydını Düzenle' : 'Yeni Bütçe Kaydı Ekle'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setFormModal(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveModal} className="mt-4 space-y-4">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">Enerji Türü</label>
+                  <select
+                    value={formModal.utility_type}
+                    onChange={(e) =>
+                      setFormModal({
+                        ...formModal,
+                        utility_type: e.target.value as UtilityType,
+                      })
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-semibold text-slate-800 focus:border-navy focus:outline-none"
+                  >
+                    <option value="electric">Elektrik</option>
+                    <option value="gas">Doğalgaz</option>
+                    <option value="water">Su</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">Yıl</label>
+                  <input
+                    type="number"
+                    required
+                    value={formModal.period_year}
+                    onChange={(e) => setFormModal({ ...formModal, period_year: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-semibold text-slate-800 focus:border-navy focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">Ay</label>
+                  <select
+                    value={formModal.period_month}
+                    onChange={(e) => setFormModal({ ...formModal, period_month: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-semibold text-slate-800 focus:border-navy focus:outline-none"
+                  >
+                    {MONTHS.slice(1).map((m, idx) => (
+                      <option key={m} value={idx + 1}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Bütçe Miktar ({utilityUnit(formModal.utility_type)})
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={formModal.budget_consumption}
+                    onChange={(e) =>
+                      setFormModal({ ...formModal, budget_consumption: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm focus:border-navy focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">Bütçe (TL)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    value={formModal.budget_tl}
+                    onChange={(e) => setFormModal({ ...formModal, budget_tl: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm focus:border-navy focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Önceki Yıl Miktar ({utilityUnit(formModal.utility_type)})
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={formModal.prev_year_consumption}
+                    onChange={(e) =>
+                      setFormModal({ ...formModal, prev_year_consumption: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm focus:border-navy focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Önceki Yıl (TL)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={formModal.prev_year_tl}
+                    onChange={(e) => setFormModal({ ...formModal, prev_year_tl: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm focus:border-navy focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setFormModal(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  İptal
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="rounded-xl bg-navy px-5 py-2 text-xs font-bold text-white hover:bg-navy-hover disabled:opacity-50"
+                >
+                  {saving ? 'Kaydediliyor...' : 'Kaydet'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <EnergyReportWizardModal
         open={showReportWizard}

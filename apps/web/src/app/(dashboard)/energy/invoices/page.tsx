@@ -1,7 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useState } from 'react';
 import {
   FileDown,
   FileSpreadsheet,
@@ -13,13 +12,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import {
-  deleteEnergyInvoice,
-  deleteEnergyInvoices,
-  fetchEnergyInvoicesData,
-  insertEnergyInvoicesBatch,
-  saveEnergyInvoice,
-} from '@/features/energy/queries';
+import { createClient } from '@/core/supabase/client';
 import { useDashboardAuth } from '@/core/DashboardContext';
 import { hasModulePermission } from '@/core/permissions';
 import {
@@ -32,11 +25,7 @@ import {
   createDefaultEnergyReportConfig,
 } from '@/core/utils/energy-report-builder';
 import EnergyReportWizardModal from '@/components/energy/EnergyReportWizardModal';
-import {
-  InvoiceEditModal,
-  InvoiceEditModalState,
-} from '@/features/energy/components/InvoiceEditModal';
-import { EnergyInvoice } from '@/types/database';
+import { EnergyBudget, EnergyInvoice, Meter } from '@/types/database';
 
 const MONTHS = [
   'Tüm Yıl',
@@ -101,10 +90,12 @@ export default function EnergyInvoicesPage() {
   const canDelete = hasModulePermission(profile, 'energy', 'delete') || canManage;
   const canReports = hasModulePermission(profile, 'energy', 'reports');
 
-  const queryClient = useQueryClient();
   const [year, setYear] = useState(new Date().getFullYear());
   const [monthFilter, setMonthFilter] = useState(0); // 0 = Tüm Yıl
   const [utilityFilter, setUtilityFilter] = useState<'all' | 'electric' | 'gas' | 'water'>('all');
+  const [invoices, setInvoices] = useState<EnergyInvoice[]>([]);
+  const [budgets, setBudgets] = useState<EnergyBudget[]>([]);
+  const [meters, setMeters] = useState<Meter[]>([]);
   const [showReportWizard, setShowReportWizard] = useState(false);
   const [drafts, setDrafts] = useState<ParsedDraft[]>([]);
   const [parsing, setParsing] = useState(false);
@@ -119,45 +110,72 @@ export default function EnergyInvoicesPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // Manuel Ekleme / Düzenleme Modalı
-  const [editModal, setEditModal] = useState<InvoiceEditModalState | null>(null);
+  const [editModal, setEditModal] = useState<{
+    mode: 'create' | 'edit';
+    id?: string;
+    period_year: number;
+    period_month: number;
+    utility_type: 'electric' | 'gas' | 'water';
+    provider: string;
+    invoice_no: string;
+    invoice_date: string;
+    meter_id: string;
+    meter_name: string;
+    consumption: string;
+    amount_tl: string;
+    inductive_penalty_tl: string;
+    capacitive_penalty_tl: string;
+    tenant_amount_tl: string;
+  } | null>(null);
 
   useEffect(() => {
     try {
-      const saved = window.sessionStorage.getItem(GEMINI_STORAGE_KEY);
+      const saved = window.localStorage.getItem(GEMINI_STORAGE_KEY);
       if (saved) setGeminiKey(saved);
     } catch {
       // ignore
     }
   }, []);
 
-  const { data: invoicesData } = useQuery({
-    queryKey: ['energy', 'invoices', year],
-    placeholderData: (prev) => prev,
-    queryFn: () => fetchEnergyInvoicesData(year),
-  });
-
-  const invoices = useMemo(() => invoicesData?.invoices ?? [], [invoicesData]);
-  const meters = useMemo(() => invoicesData?.meters ?? [], [invoicesData]);
-  const budgets = useMemo(() => invoicesData?.budgets ?? [], [invoicesData]);
-
-  useEffect(() => {
-    setSelectedIds([]);
+  const loadAll = useCallback(async () => {
+    try {
+      const supabase = createClient();
+      const [invRes, mRes, bRes] = await Promise.all([
+        supabase
+          .from('energy_invoices')
+          .select('*')
+          .eq('period_year', year)
+          .order('period_month', { ascending: false })
+          .order('meter_name'),
+        supabase.from('meters').select('*').eq('is_active', true).order('name'),
+        supabase.from('energy_budgets').select('*').eq('period_year', year),
+      ]);
+      if (invRes.error) throw invRes.error;
+      setInvoices((invRes.data as EnergyInvoice[]) ?? []);
+      if (mRes.data) setMeters(mRes.data as Meter[]);
+      if (bRes.data) setBudgets(bRes.data as EnergyBudget[]);
+      setSelectedIds([]);
+    } catch (err) {
+      setMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Faturalar yüklenemedi.',
+      });
+    }
   }, [year]);
 
-  const loadAll = async () => {
-    setSelectedIds([]);
-    await queryClient.invalidateQueries({ queryKey: ['energy', 'invoices', year] });
-  };
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
 
   function saveGeminiKey() {
     try {
       const cleaned = geminiKey.trim();
       if (cleaned) {
-        window.sessionStorage.setItem(GEMINI_STORAGE_KEY, cleaned);
-        setMsg({ type: 'ok', text: 'Gemini API anahtarı yalnızca bu oturum için kaydedildi.' });
+        window.localStorage.setItem(GEMINI_STORAGE_KEY, cleaned);
+        setMsg({ type: 'ok', text: 'Gemini API anahtarı tarayıcıya kaydedildi.' });
       } else {
-        window.sessionStorage.removeItem(GEMINI_STORAGE_KEY);
-        setMsg({ type: 'ok', text: 'Oturumdaki Gemini API anahtarı temizlendi.' });
+        window.localStorage.removeItem(GEMINI_STORAGE_KEY);
+        setMsg({ type: 'ok', text: 'Tarayıcıdaki Gemini API anahtarı temizlendi.' });
       }
       setShowKeyPanel(false);
     } catch {
@@ -254,29 +272,45 @@ export default function EnergyInvoicesPage() {
     setSaving(true);
     setMsg(null);
     try {
-      await insertEnergyInvoicesBatch(
+      const supabase = createClient();
+      const { data: uRes } = await supabase.auth.getUser();
+      const uid = uRes.user?.id ?? null;
+      let userName = 'Yönetici';
+      if (uid) {
+        const { data: prof } = await supabase
+          .from('profiles')
+          .select('full_name')
+          .eq('id', uid)
+          .single();
+        if (prof?.full_name) userName = prof.full_name;
+      }
+
+      const { error } = await supabase.from('energy_invoices').insert(
         selected.map((d) => ({
           period_year: d.year,
           period_month: d.month,
           utility_type: d.utilityType,
           provider: d.provider,
-          invoice_no: d.invoiceNo ?? null,
-          invoice_date: d.invoiceDate ?? null,
+          invoice_no: d.invoiceNo,
+          invoice_date: d.invoiceDate,
           invoice_type: d.invoiceType,
-          meter_id: d.matchedMeterId ?? null,
+          meter_id: d.matchedMeterId,
           meter_name: d.meterName,
-          meter_no: d.meterNo ?? null,
-          contract_no: d.contractNo ?? null,
-          eic_code: d.eicCode ?? null,
-          tekil_code: d.tekilCode ?? null,
-          subscriber_no: d.subscriberNo ?? null,
+          meter_no: d.meterNo,
+          contract_no: d.contractNo,
+          eic_code: d.eicCode,
+          tekil_code: d.tekilCode,
+          subscriber_no: d.subscriberNo,
           consumption: d.consumption,
           amount_tl: d.amountTL,
           inductive_penalty_tl: d.utilityType === 'electric' ? d.inductivePenaltyTL : 0,
           capacitive_penalty_tl: d.utilityType === 'electric' ? d.capacitivePenaltyTL : 0,
-          notes: d.addressHint ?? null,
+          notes: d.addressHint,
+          entered_by_id: uid,
+          entered_by_name: userName,
         }))
       );
+      if (error) throw error;
       setDrafts([]);
       setMsg({ type: 'ok', text: `${selected.length} fatura kaydedildi.` });
       await loadAll();
@@ -296,6 +330,7 @@ export default function EnergyInvoicesPage() {
     setSaving(true);
     setMsg(null);
     try {
+      const supabase = createClient();
       const payload = {
         period_year: editModal.period_year,
         period_month: editModal.period_month,
@@ -315,9 +350,25 @@ export default function EnergyInvoicesPage() {
           editModal.tenant_amount_tl !== '' ? Number(editModal.tenant_amount_tl) : null,
       };
 
-      const isEdit = editModal.mode === 'edit' && Boolean(editModal.id);
-      await saveEnergyInvoice(isEdit ? editModal.id : undefined, payload);
-      setMsg({ type: 'ok', text: isEdit ? 'Fatura güncellendi.' : 'Yeni fatura eklendi.' });
+      if (editModal.mode === 'edit' && editModal.id) {
+        const { error } = await supabase
+          .from('energy_invoices')
+          .update(payload)
+          .eq('id', editModal.id);
+        if (error) throw error;
+        setMsg({ type: 'ok', text: 'Fatura güncellendi.' });
+      } else {
+        const { data: uRes } = await supabase.auth.getUser();
+        const uid = uRes.user?.id ?? null;
+        const { error } = await supabase.from('energy_invoices').insert({
+          ...payload,
+          invoice_type: 'normal',
+          entered_by_id: uid,
+          entered_by_name: 'Yönetici',
+        });
+        if (error) throw error;
+        setMsg({ type: 'ok', text: 'Yeni fatura eklendi.' });
+      }
       setEditModal(null);
       await loadAll();
     } catch (err) {
@@ -340,7 +391,9 @@ export default function EnergyInvoicesPage() {
     }
     setMsg(null);
     try {
-      await deleteEnergyInvoice(inv.id);
+      const supabase = createClient();
+      const { error } = await supabase.from('energy_invoices').delete().eq('id', inv.id);
+      if (error) throw error;
       setMsg({ type: 'ok', text: 'Fatura silindi.' });
       await loadAll();
     } catch (err) {
@@ -362,7 +415,12 @@ export default function EnergyInvoicesPage() {
     }
     setMsg(null);
     try {
-      await deleteEnergyInvoices(selectedIds);
+      const supabase = createClient();
+      const { error } = await supabase
+        .from('energy_invoices')
+        .delete()
+        .in('id', selectedIds);
+      if (error) throw error;
       setMsg({ type: 'ok', text: `${selectedIds.length} fatura silindi.` });
       await loadAll();
     } catch (err) {
@@ -513,12 +571,12 @@ export default function EnergyInvoicesPage() {
             Gemini API Anahtarı Yapılandırması
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Google AI Studio (aistudio.google.com) üzerinden aldığınız Gemini API anahtarını girin. Anahtar sunucu rotasına güvenli şekilde iletilir.
+            Google AI Studio (AIza...) veya Vertex AI Express (AQ...) Gemini API anahtarını girin. Anahtar sunucu rotasına güvenli şekilde iletilir.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <input
               type="password"
-              placeholder="AIza..."
+              placeholder="AIza... veya AQ..."
               value={geminiKey}
               onChange={(e) => setGeminiKey(e.target.value)}
               className="min-w-[260px] flex-1 rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm"
@@ -834,16 +892,220 @@ export default function EnergyInvoicesPage() {
 
       {/* Fatura Ekle / Düzenle Modalı */}
       {editModal && (
-        <InvoiceEditModal
-          editModal={editModal}
-          year={year}
-          months={MONTHS}
-          meters={meters}
-          saving={saving}
-          onChange={setEditModal}
-          onClose={() => setEditModal(null)}
-          onSubmit={handleSaveModal}
-        />
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form
+            onSubmit={handleSaveModal}
+            className="w-full max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-extrabold text-navy">
+                {editModal.mode === 'edit' ? 'Fatura Düzenle' : 'Yeni Fatura Ekle'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setEditModal(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs font-bold text-slate-600">
+                Yıl
+                <input
+                  type="number"
+                  required
+                  value={editModal.period_year}
+                  onChange={(e) =>
+                    setEditModal({
+                      ...editModal,
+                      period_year: Number(e.target.value) || year,
+                    })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                />
+              </label>
+              <label className="text-xs font-bold text-slate-600">
+                Ay
+                <select
+                  value={editModal.period_month}
+                  onChange={(e) =>
+                    setEditModal({
+                      ...editModal,
+                      period_month: Number(e.target.value),
+                    })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                >
+                  {MONTHS.slice(1).map((m, idx) => (
+                    <option key={m} value={idx + 1}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-xs font-bold text-slate-600">
+                Enerji Türü
+                <select
+                  value={editModal.utility_type}
+                  onChange={(e) => {
+                    const nextType = e.target.value as 'electric' | 'gas' | 'water';
+                    setEditModal({
+                      ...editModal,
+                      utility_type: nextType,
+                      inductive_penalty_tl:
+                        nextType === 'electric' ? editModal.inductive_penalty_tl : '0',
+                      capacitive_penalty_tl:
+                        nextType === 'electric' ? editModal.capacitive_penalty_tl : '0',
+                    });
+                  }}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                >
+                  <option value="electric">Elektrik</option>
+                  <option value="gas">Doğalgaz</option>
+                  <option value="water">Su</option>
+                </select>
+              </label>
+              <label className="text-xs font-bold text-slate-600">
+                Sayaç
+                <select
+                  value={editModal.meter_id}
+                  onChange={(e) => {
+                    const m = meters.find((x) => x.id === e.target.value);
+                    setEditModal({
+                      ...editModal,
+                      meter_id: e.target.value,
+                      meter_name: m ? m.name : editModal.meter_name,
+                    });
+                  }}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                >
+                  <option value="">Serbest / Genel</option>
+                  {meters.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-xs font-bold text-slate-600">
+                Sayaç Adı
+                <input
+                  required
+                  value={editModal.meter_name}
+                  onChange={(e) =>
+                    setEditModal({ ...editModal, meter_name: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                />
+              </label>
+              <label className="text-xs font-bold text-slate-600">
+                Tedarikçi
+                <input
+                  required
+                  value={editModal.provider}
+                  onChange={(e) =>
+                    setEditModal({ ...editModal, provider: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                />
+              </label>
+              <label className="text-xs font-bold text-slate-600">
+                Tüketim
+                <input
+                  type="number"
+                  step="0.001"
+                  required
+                  value={editModal.consumption}
+                  onChange={(e) =>
+                    setEditModal({ ...editModal, consumption: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                />
+              </label>
+              <label className="text-xs font-bold text-slate-600">
+                Tutar (TL)
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={editModal.amount_tl}
+                  onChange={(e) =>
+                    setEditModal({ ...editModal, amount_tl: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                />
+              </label>
+              {editModal.utility_type === 'electric' && (
+                <>
+                  <label className="text-xs font-bold text-slate-600">
+                    İndüktif Ceza (TL)
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={editModal.inductive_penalty_tl}
+                      onChange={(e) =>
+                        setEditModal({ ...editModal, inductive_penalty_tl: e.target.value })
+                      }
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-slate-600">
+                    Kapasitif Ceza (TL)
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={editModal.capacitive_penalty_tl}
+                      onChange={(e) =>
+                        setEditModal({ ...editModal, capacitive_penalty_tl: e.target.value })
+                      }
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                    />
+                  </label>
+                </>
+              )}
+              <label className="text-xs font-bold text-slate-600">
+                Kiracı Payı (TL)
+                <input
+                  type="number"
+                  step="0.01"
+                  value={editModal.tenant_amount_tl}
+                  onChange={(e) =>
+                    setEditModal({ ...editModal, tenant_amount_tl: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                />
+              </label>
+              <label className="text-xs font-bold text-slate-600">
+                Fatura Tarihi
+                <input
+                  type="date"
+                  value={editModal.invoice_date}
+                  onChange={(e) =>
+                    setEditModal({ ...editModal, invoice_date: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-canvas px-3 py-2 text-sm font-normal"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditModal(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-xl bg-navy px-4 py-2 text-xs font-bold text-white hover:bg-navy-hover disabled:opacity-50"
+              >
+                {saving ? 'Kaydediliyor...' : 'Kaydet'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       <EnergyReportWizardModal
