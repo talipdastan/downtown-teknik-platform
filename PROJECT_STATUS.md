@@ -13,29 +13,29 @@
 ## Genel durum
 - **Aktif aşama:** 7 — Bakım
 - **Aşama durumu:** `IN_PROGRESS`
-- **Son onaylanan aşama:** Yok (aşamalar geriye dönük belgelendi, onay bekliyor)
-- **Son kullanıcı onayı:** Yok
-- **Son güncelleme:** 2026-12-07
-- **Bir sonraki izinli iş:** Geriye dönük belgelerin (`docs/asamalar/`) proje sahibi tarafından incelenmesi ve `ONAY: GERİYE DÖNÜK` kararı
+- **Son onaylanan aşama:** 6 — Dağıtım (Aşama 0–6 geriye dönük onaylandı)
+- **Son kullanıcı onayı:** 2026-12-22 — `ONAY: GERİYE DÖNÜK`
+- **Son güncelleme:** 2026-12-22
+- **Bir sonraki izinli iş:** Bakım aşamasında (Aşama 7) yeni talep/hata kayıtlarının etki analiziyle yönetilmesi
 
 ## Aşama kayıtları
 Not: Proje protokol kurulmadan önce geliştirildi. Belgeler gerçek koddan geriye dönük yazıldı.
 
 | No | Aşama | Durum | Kullanıcı onayı | Belge |
 |---|---|---|---|---|
-| 0 | Altyapı | REVIEW_REQUIRED | Bekleniyor | `docs/asamalar/0_ALTYAPI_RAPORU.md` |
-| 1 | Planlama | REVIEW_REQUIRED | Bekleniyor | `docs/asamalar/1_PLANLAMA.md` (+ `docs/arsiv/p_ana_plan.md`) |
-| 2 | Analiz | REVIEW_REQUIRED | Bekleniyor | `docs/asamalar/2_ANALIZ.md` (+ `PERMISSIONS.md`, `MODULES.md`) |
-| 3 | Tasarım | REVIEW_REQUIRED | Bekleniyor | `docs/asamalar/3_TASARIM.md` (+ `ARCHITECTURE.md`, `DATABASE.md`) |
-| 4 | Uygulama | REVIEW_REQUIRED | Bekleniyor | `docs/asamalar/4_UYGULAMA_KAYDI.md` (+ `CHANGELOG.md`) |
-| 5 | Test | REVIEW_REQUIRED | Bekleniyor | `docs/asamalar/5_TEST_RAPORU.md` |
-| 6 | Dağıtım | REVIEW_REQUIRED | Bekleniyor | `docs/asamalar/6_KULLANIM_KILAVUZU.md` |
+| 0 | Altyapı | APPROVED | Onaylandı (2026-12-22) | `docs/asamalar/0_ALTYAPI_RAPORU.md` |
+| 1 | Planlama | APPROVED | Onaylandı (2026-12-22) | `docs/asamalar/1_PLANLAMA.md` (+ `docs/arsiv/p_ana_plan.md`) |
+| 2 | Analiz | APPROVED | Onaylandı (2026-12-22) | `docs/asamalar/2_ANALIZ.md` (+ `PERMISSIONS.md`, `MODULES.md`) |
+| 3 | Tasarım | APPROVED | Onaylandı (2026-12-22) | `docs/asamalar/3_TASARIM.md` (+ `ARCHITECTURE.md`, `DATABASE.md`) |
+| 4 | Uygulama | APPROVED | Onaylandı (2026-12-22) | `docs/asamalar/4_UYGULAMA_KAYDI.md` (+ `CHANGELOG.md`) |
+| 5 | Test | APPROVED | Onaylandı (2026-12-22) | `docs/asamalar/5_TEST_RAPORU.md` |
+| 6 | Dağıtım | APPROVED | Onaylandı (2026-12-22) | `docs/asamalar/6_KULLANIM_KILAVUZU.md` |
 | 7 | Bakım | IN_PROGRESS | — | `docs/asamalar/7_BAKIM_KAYDI.md` |
 
 ## Onay kayıtları
 | Tarih | Aşama | Kullanıcının açık ifadesi | Not |
 |---|---|---|---|
-| — | — | — | Henüz onay verilmedi |
+| 2026-12-22 | Aşama 0–6 | `ONAY: GERİYE DÖNÜK` | Geriye dönük aşama belgeleri proje sahibi tarafından onaylandı |
 
 ## Açık riskler ve engeller
 1. Bu ortamda `npm` ve `flutter` kurulu değil; testler bu oturumda çalıştırılamadı (`TEST EDİLEMEDİ`).
