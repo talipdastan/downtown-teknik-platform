@@ -80,6 +80,8 @@ export default function ShiftRosterPlanner() {
   const [draftEntries, setDraftEntries] = useState<ShiftScheduleEntry[]>([]);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [nightPickerDate, setNightPickerDate] = useState<string | null>(null);
+  const [applyNightToWeek, setApplyNightToWeek] = useState(false);
 
   // Personel ekleme formu
   const [newName, setNewName] = useState('');
@@ -265,6 +267,54 @@ export default function ShiftRosterPlanner() {
       return [...prevEntries, updated];
     });
     setHasUnsavedChanges(true);
+  }
+
+  function handleAssignNightOnCall(targetDate: string, staffId: string | null) {
+    if (!canManage) return;
+
+    const datesToUpdate = new Set<string>([targetDate]);
+    if (applyNightToWeek) {
+      const startIdx = daysMeta.findIndex((d) => d.date === targetDate);
+      if (startIdx >= 0) {
+        for (let i = startIdx; i < daysMeta.length; i++) {
+          datesToUpdate.add(daysMeta[i].date);
+          if (daysMeta[i].weekday === 0) break; // Pazar dahil dur
+        }
+      }
+    }
+
+    const chosenMember = staffId
+      ? editableStaff.find((s) => s.id === staffId) ?? null
+      : null;
+
+    setDraftEntries((prevEntries) => {
+      const next = prevEntries.map((e) =>
+        datesToUpdate.has(e.shift_date)
+          ? { ...e, is_night_on_call: staffId !== null && e.staff_id === staffId }
+          : e
+      );
+
+      if (staffId) {
+        for (const d of datesToUpdate) {
+          const exists = next.some(
+            (e) => e.staff_id === staffId && e.shift_date === d
+          );
+          if (!exists) {
+            next.push({
+              staff_id: staffId,
+              shift_date: d,
+              shift_code: chosenMember?.initial_shift ?? 'S',
+              is_night_on_call: true,
+              notes: null,
+            });
+          }
+        }
+      }
+      return next;
+    });
+
+    setHasUnsavedChanges(true);
+    setNightPickerDate(null);
   }
 
   async function handleSaveSchedule() {
@@ -584,7 +634,7 @@ export default function ShiftRosterPlanner() {
               2. Aylık Vardiya Listesi
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              Ay seçip otomatik plan oluşturun; hücrelere tıklayarak yıllık izin (`YI`), rapor (`R`) veya vardiya (`S`/`A`/`HT`) düzenleyin.
+              Ay seçip otomatik plan oluşturun; hücrelere tıklayarak yıllık izin (`YI`), rapor (`R`) veya vardiya (`S`/`A`/`HT`) düzenleyin. Gece nöbetçisini manuel seçmek için alttaki <span className="font-semibold text-indigo-700">Gece Nöbetçi</span> satırından ilgili güne tıklayın.
             </p>
           </div>
 
@@ -782,21 +832,158 @@ export default function ShiftRosterPlanner() {
                     return (
                       <td
                         key={d.date}
-                        title={person ? `Gece Nöbetçi: ${person.full_name}` : ''}
-                        className="border border-slate-200 px-0.5 py-1.5 text-[9px] font-bold text-indigo-900"
+                        className="border border-slate-200 p-0.5 text-[9px] font-bold text-indigo-900"
                       >
-                        {firstName.slice(0, 5)}
+                        <button
+                          type="button"
+                          disabled={!canManage}
+                          onClick={() => {
+                            setApplyNightToWeek(false);
+                            setNightPickerDate(d.date);
+                          }}
+                          title={
+                            person
+                              ? `Gece Nöbetçi: ${person.full_name}${canManage ? ' (Değiştirmek için tıklayın)' : ''}`
+                              : canManage
+                              ? 'Gece nöbetçisi seçmek için tıklayın'
+                              : 'Gece nöbetçisi atanmamış'
+                          }
+                          className={`w-full rounded py-1 text-center transition ${
+                            canManage
+                              ? 'cursor-pointer hover:bg-indigo-200/70'
+                              : 'cursor-default'
+                          }`}
+                        >
+                          {firstName.slice(0, 5)}
+                        </button>
                       </td>
                     );
                   })}
                   <td colSpan={3} className="border border-slate-200 bg-indigo-50 text-[10px] font-bold text-indigo-800">
-                    Pzt Devirli
+                    {canManage ? 'Tıkla / Seç' : 'Pzt Devirli'}
                   </td>
                 </tr>
               </tbody>
             </table>
           )}
         </div>
+
+        {/* Manuel Gece Nöbetçisi Seçim Modalı */}
+        {nightPickerDate && canManage && (() => {
+          const dayMeta = daysMeta.find((d) => d.date === nightPickerDate);
+          const currentNightEntry = draftEntries.find(
+            (e) => e.shift_date === nightPickerDate && e.is_night_on_call
+          );
+          const currentStaffId = currentNightEntry?.staff_id ?? null;
+          const activeList = editableStaff.filter((s) => s.is_active);
+          const eligibleList = activeList.filter((s) => s.is_night_on_call_eligible);
+          const otherList = activeList.filter((s) => !s.is_night_on_call_eligible);
+
+          const renderStaffOption = (s: ShiftStaffMember) => {
+            const dayShift = entryMap.get(`${s.id}__${nightPickerDate}`)?.shift_code;
+            const isSelected = currentStaffId === s.id;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => handleAssignNightOnCall(nightPickerDate, s.id)}
+                className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
+                  isSelected
+                    ? 'border-indigo-500 bg-indigo-50 font-bold text-indigo-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-slate-50'
+                }`}
+              >
+                <div>
+                  <div className="font-bold text-navy">{s.full_name}</div>
+                  <div className="text-[11px] text-slate-500">{s.department}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {dayShift && (
+                    <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${CELL_STYLES[dayShift]}`}>
+                      {dayShift}
+                    </span>
+                  )}
+                  {isSelected && (
+                    <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      Seçili
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          };
+
+          return (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 print:hidden"
+              onClick={() => setNightPickerDate(null)}
+            >
+              <div
+                className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div className="flex items-center gap-2">
+                    <Moon className="h-4 w-4 text-indigo-700" />
+                    <h3 className="text-sm font-extrabold text-navy">
+                      {dayMeta ? `${dayMeta.day} ${dayMeta.weekdayShort}` : nightPickerDate} — Gece Nöbetçisi Seç
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setNightPickerDate(null)}
+                    className="rounded-lg px-2 py-1 text-xs font-bold text-slate-500 hover:bg-slate-100"
+                  >
+                    Kapat
+                  </button>
+                </div>
+
+                <label className="mt-3 flex cursor-pointer items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-3 py-2 text-xs font-semibold text-indigo-900">
+                  <input
+                    type="checkbox"
+                    checked={applyNightToWeek}
+                    onChange={(e) => setApplyNightToWeek(e.target.checked)}
+                    className="h-4 w-4 rounded border-indigo-300 text-indigo-600"
+                  />
+                  Bu haftanın kalan günlerine (Pazar dahil) uygula
+                </label>
+
+                <div className="mt-3 max-h-72 space-y-3 overflow-y-auto pr-1">
+                  {eligibleList.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-700">
+                        Gece Nöbetine Dahil Personel
+                      </div>
+                      {eligibleList.map(renderStaffOption)}
+                    </div>
+                  )}
+
+                  {otherList.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Diğer Aktif Personel
+                      </div>
+                      {otherList.map(renderStaffOption)}
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => handleAssignNightOnCall(nightPickerDate, null)}
+                    className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                  >
+                    Nöbetçiyi Temizle
+                  </button>
+                  <span className="text-[11px] text-slate-400">
+                    Değişiklik sonrası &quot;Vardiya Listesini Kaydet&quot;e basın
+                  </span>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Renk Açıklama Bandı */}
         <div className="mt-3 flex flex-wrap items-center gap-3 text-[11px] text-slate-600">

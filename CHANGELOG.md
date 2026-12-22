@@ -4,6 +4,14 @@ Tüm önemli mimari kararlar, aşama teslimatları ve sürüm değişiklikleri b
 
 ---
 
+## [CHG-003] – 2026-12-22 (Vardiya Listesinde Manuel Gece Nöbetçi Seçimi & Düzenleme)
+- **İstek ve iş gerekçesi:** Vardiya hazırlama ekranında (`10.16.19.19/shifts`) gece nöbetçi personelinin yalnızca otomatik dağıtılması yerine gün bazlı (veya hafta sonuna kadar toplu) manuel olarak seçilip düzenlenebilmesi.
+- **Etkilenen alanlar:** `apps/web/src/features/shifts/ShiftRosterPlanner.tsx`. Veritabanı şeması (`shift_schedules.is_night_on_call`), RLS veya mobil sorgular (`on_shift_staff_provider.dart`) değişmeden uyumlu çalışır.
+- **Test kanıtı:** `10.16.19.19` üzerinde `npm run build` (TypeScript + Next.js production build) ve `/api/health` + `/shifts` doğrulaması.
+- **Durum:** Uygulandı.
+
+---
+
 ## [CHG-002] – 2026-12-10 (Mobil "Bana Atanan İşler" Lokasyon / Mahal Boş Görünme Hatası)
 - **İstek ve iş gerekçesi:** Mobil uygulamada "Bana Atanan İşler" ve "İş Emri Detayı" ekranlarında Lokasyon / Mahal bilgisinin boş (`-`) görünmesi sorununun giderilmesi.
 - **Kök neden:** `_workOrderSelect` sorgusu `tickets.custom_location` (ve `custom_category`) alanlarını çekmiyordu ve `WorkOrderView.fromJson` kayıtlı `locations` ilişkisi boş olduğunda (`Diğer` mahal girildiğinde veya silinen mahal metne çevrildiğinde) `custom_location` değerine geri düşmüyordu.
